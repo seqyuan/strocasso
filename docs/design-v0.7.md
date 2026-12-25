@@ -18,7 +18,7 @@
 
 ## 1. 实现状态（截至 v0.7）
 
-**85 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 24 commits（含 Track B B0 测量层 + P3 字体实装）。
+**91 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 28 commits（含 B0 测量层 + P3 字体 + P4 本地鲁棒性项）。
 
 | 里程碑 | 状态 | 关键验证 |
 |---|---|---|
@@ -40,7 +40,7 @@
 | 元数据存储 | `state.json` + `gate.json`（原子 tmp+rename） | rusqlite head CAS + 内容寻址对象（存储契约已定义，v0.6 §5.5） |
 | SVG 导出消毒 | ✅ 导入+导出全绿（C-15）：render::export_svg 消毒 + MCP/CLI 闸门导出 | — |
 | A0.5 鲁棒性 | k=1、单模型（qwen4-max）、30 fixtures | k=3 多数表决 + 跨模型复现（可选） |
-| 冲突诊断 | 贪心移除 v1（单移除可解集） | IIS 精化 v2（open_questions #3） |
+| 冲突诊断 | ✅ IIS v2（删除过滤，不可约子集；open_questions #3 关闭） | — |
 | 依赖闭包 | ✅ 全传递闭包（BFS 不动点，与约束 ID 序无关） | — |
 | Track B B0 | 测量层完成：CLIP 内环 + VLM 外环 + 域差校准；B1+ 未启动 | ADR-0006；eval/results/b0_report.md |
 

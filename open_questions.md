@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 1 | Rust 工具链位置 | 已装 `commander_test/bin/{rustup,cargo}`（避开 home 1G 配额）；`source bin/env.sh`；rsproxy 镜像 | ✅ 已解决 |
 | 2 | 团队 Rust 熟练度 | 默认可行；types-first + 小 PR + clippy 严格 | 开放 |
-| 3 | cassowary 最小冲突集 | 贪心移除诊断 v1；repair_options 先覆盖常见模式 | 开放（A0） |
+| 3 | cassowary 最小冲突集 | ✅ IIS v2（删除过滤，不可约不可行子集，确定性序）；repair_options = 降优先级 + 成员移除 | ✅ 已解决（P4） |
 | 4 | T3/Critic ML 生态 | Python sidecar 走 CLI/JSONL 契约；Rust 侧仅 trait 边界（CriticBackend 入 types）；内环 CLIP 零样本 + 外环 qwen4-max VLM | ✅ ADR-0006（B0） |
 | 5 | LLM provider | 已用 pi 配置 alibailian（qwen4-max，OpenAI 兼容，enable_thinking:false，视觉可用）；harness 运行时读 models.json，不硬编码 | ✅ A0.5 已用 |
 | 6 | 字体选择 | ✅ P3 实装：InterVariable.ttf 入库 + metrics_v1（ttf-parser/rustybuzz，ADR-0008）；StubMetrics 保留测试/回退；CJK 1em fallback 约定 | ✅ 已解决 |

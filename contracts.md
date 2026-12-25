@@ -152,7 +152,7 @@ types  ✗→ 任何内部 crate
 | C-11 | kernel::c11_chart_detached_survives_regen / a1a_composite_chart_layout | — | A1a ✅ |
 | C-12 | kernel::c12_declared_only_cannot_freeze / kernel::c12_freeze_with_measured_critique | — | A0/B0 ✅ |
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |
-| C-14 | solver::c14_* / kernel::c14_rejection_has_repair_options | — | A0 ✅ |
+| C-14 | solver::c14_* / solver::c14_iis_minimal_conflict_set / kernel::c14_rejection_has_repair_options | — | A0/P4 ✅ |
 | C-15 | kernel::c15_import_sanitize / render::c15_svg_export_sanitize / cli::c15_export_svg_gate_and_sanitize | — | A0/P4 ✅ |
 | C-16 | kernel::c16_gesture_coalescing / rest::rest_smoke | — | A1b ✅ |
 | C-17 | dep-check / kernel::c17_cache_not_authority | — | A0 ✅ |

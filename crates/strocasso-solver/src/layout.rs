@@ -382,56 +382,79 @@ impl LayoutSolver {
         Ok(())
     }
 
-    /// 贪心冲突诊断 v1：逐个移除现有 required 约束，若新约束可加入则为冲突成员。
-    /// （最小冲突集的近似；v2 做 IIS 精化。open_questions #3。）
+    /// IIS 冲突诊断 v2（删除过滤）：不可约不可行子集——移除任一成员即可行，
+    /// 冗余成员剔除。确定性序：新约束在前，现有 required 按 ID 升序。
+    /// O(n²) 求解器操作（n = required 数）；场景规模可接受。开_questions #3 关闭。
     fn diagnose(
         &mut self,
         new: &Constraint,
         compiled: &Compiled,
         _elements: &BTreeMap<ElementId, Element>,
     ) -> (Vec<ConstraintId>, Vec<Value>) {
-        let mut members = vec![new.id.clone()];
-        let required_ids: Vec<ConstraintId> = self
-            .registered
+        let mut candidates: Vec<(ConstraintId, Vec<CassConstraint>)> = Vec::new();
+        let new_handles: Vec<CassConstraint> = compiled
+            .items
             .iter()
-            .filter(|(_, r)| r.priority == Priority::Required)
-            .map(|(id, _)| id.clone())
+            .filter_map(|(affine, op)| {
+                self.to_expression(affine)
+                    .ok()
+                    .map(|e| CassConstraint::new(e, *op, strength(new.priority)))
+            })
             .collect();
-        for id in required_ids {
-            let reg = &self.registered[&id];
-            let handles: Vec<CassConstraint> = reg.items.iter().map(|i| i.handle.clone()).collect();
-            for h in &handles {
-                let _ = self.solver.remove_constraint(h);
-            }
-            let mut ok = true;
-            let mut trial: Vec<CassConstraint> = Vec::new();
-            for (affine, op) in &compiled.items {
-                let expr = match self.to_expression(affine) {
-                    Ok(e) => e,
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                };
-                let h = CassConstraint::new(expr, *op, strength(new.priority));
-                match self.solver.add_constraint(h.clone()) {
-                    Ok(()) => trial.push(h),
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            for h in &trial {
-                let _ = self.solver.remove_constraint(h);
-            }
-            for h in &handles {
-                let _ = self.solver.add_constraint(h.clone());
-            }
-            if ok {
-                members.push(id);
+        candidates.push((new.id.clone(), new_handles));
+        for (id, reg) in &self.registered {
+            if reg.priority == Priority::Required {
+                candidates.push((
+                    id.clone(),
+                    reg.items.iter().map(|i| i.handle.clone()).collect(),
+                ));
             }
         }
+        let all_handles: Vec<CassConstraint> = candidates
+            .iter()
+            .skip(1)
+            .flat_map(|(_, hs)| hs.clone())
+            .collect();
+        // 可行性试验：移除全部 required → 加入子集 → 恢复。
+        // 软约束留在求解器中（不可能造成 required 不可行）。
+        let feasible =
+            |solver: &mut CassSolver, subset: &[(ConstraintId, Vec<CassConstraint>)]| -> bool {
+                for h in &all_handles {
+                    let _ = solver.remove_constraint(h);
+                }
+                let mut added: Vec<CassConstraint> = Vec::new();
+                let mut ok = true;
+                'outer: for (_, hs) in subset {
+                    for h in hs {
+                        match solver.add_constraint(h.clone()) {
+                            Ok(()) => added.push(h.clone()),
+                            Err(_) => {
+                                ok = false;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+                for h in &added {
+                    let _ = solver.remove_constraint(h);
+                }
+                for h in &all_handles {
+                    let _ = solver.add_constraint(h.clone());
+                }
+                ok
+            };
+        // 删除过滤：若去掉某成员后仍不可行，该成员冗余。
+        let mut iis = candidates.clone();
+        for (id, _) in &candidates {
+            if !iis.iter().any(|(i, _)| i == id) {
+                continue;
+            }
+            let trial: Vec<_> = iis.iter().filter(|(i, _)| i != id).cloned().collect();
+            if !feasible(&mut self.solver, &trial) {
+                iis = trial;
+            }
+        }
+        let members: Vec<ConstraintId> = iis.into_iter().map(|(id, _)| id).collect();
         let mut repairs = vec![json!({
             "op": "set_constraint",
             "params": {"id": new.id, "priority": "strong"},
@@ -441,7 +464,7 @@ impl LayoutSolver {
             repairs.push(json!({
                 "op": "remove_constraint",
                 "params": {"id": m},
-                "hint": "移除冲突的现有 required 约束"
+                "hint": "移除冲突的现有 required 约束（IIS 成员）"
             }));
         }
         (members, repairs)

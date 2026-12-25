@@ -473,3 +473,65 @@ proptest! {
         prop_assert_eq!(after.values[&ElementId::from("el_b")], before[&ElementId::from("el_b")]);
     }
 }
+
+/// C-14 / IIS v2：不可约不可行子集——重复约束场景下 v1 只报新约束，
+/// IIS 必须给出二元最小集，且移除任一成员后其余可行（不可约性）。
+#[test]
+fn c14_iis_minimal_conflict_set() {
+    let els = elements(&["el_a"]);
+    let mut solver = LayoutSolver::new(canvas());
+    solver.sync_elements(&els).unwrap();
+    let c1 = con(
+        "c1",
+        "absolute",
+        "el_a",
+        None,
+        json!({"x": 10}),
+        Priority::Required,
+    );
+    let c2 = con(
+        "c2",
+        "absolute",
+        "el_a",
+        None,
+        json!({"x": 10}),
+        Priority::Required,
+    );
+    let c3 = con(
+        "c3",
+        "absolute",
+        "el_a",
+        None,
+        json!({"x": 20}),
+        Priority::Required,
+    );
+    solver.set_constraint(&c1, &els).unwrap();
+    solver.set_constraint(&c2, &els).unwrap();
+    let err = solver.set_constraint(&c3, &els).unwrap_err();
+    let conflicts = match err {
+        SolveError::Conflict { conflicts, .. } => conflicts,
+        other => panic!("expected Conflict, got {other:?}"),
+    };
+    assert!(
+        conflicts.contains(&ConstraintId::from("c3")),
+        "新约束必在 IIS"
+    );
+    assert_eq!(
+        conflicts.len(),
+        2,
+        "IIS 最小：新 + 重复者之一，got {conflicts:?}"
+    );
+    // 不可约性：IIS 子集移除任一成员 → 其余可行（子集性质，非全集）。
+    let all = [c1, c2, c3];
+    for m in &conflicts {
+        let mut s2 = LayoutSolver::new(canvas());
+        s2.sync_elements(&els).unwrap();
+        for c in &all {
+            if conflicts.contains(&c.id) && &c.id != m {
+                s2.set_constraint(c, &els)
+                    .unwrap_or_else(|e| panic!("IIS minus {m} should be feasible: {e:?}"));
+            }
+        }
+        s2.solve().unwrap();
+    }
+}
