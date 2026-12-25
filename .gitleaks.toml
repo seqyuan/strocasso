@@ -1,0 +1,14 @@
+# Strocasso gitleaks 配置：扩展默认规则 + 内容寻址哈希白名单。
+# content_key（C-04/C-10）是公开内容指纹（sha256），不是凭据——
+# generic-api-key 规则会把 "content_key": "<64hex>" 误判为密钥。
+# 白名单只匹配该结构，不放宽其他规则。
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "content-addressed evidence hashes (C-04/C-10): public fingerprints, not secrets"
+regexTarget = "match"
+regexes = [
+  '''content_key"\s*:\s*"[0-9a-f]{64}"''',
+]
