@@ -226,3 +226,83 @@ fn b0_critique_cli_does_not_move_head_and_persists_evidence() {
 
     std::fs::remove_dir_all(&store).ok();
 }
+
+/// C-15 端到端：export 闸门（无 token 拒绝 → 人工签发 → env 传递）+ SVG 消毒。
+#[test]
+fn c15_export_svg_gate_and_sanitize() {
+    let store = tmp_store("c15");
+    run(&store, &["init"]);
+    let ops = store.join("ops_evil.json");
+    std::fs::write(
+        &ops,
+        serde_json::to_vec(&json!([
+            {"op": "add_element", "id": "el_evil", "role": "note", "type": "text",
+             "text": "<script>alert(1)</script>"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let r = run(
+        &store,
+        &[
+            "apply",
+            "--ops",
+            ops.to_str().unwrap(),
+            "--actor",
+            "llm_actor",
+        ],
+    );
+    assert_eq!(r["status"], "committed");
+
+    // 无 token → gate_required（exit 1）。
+    let svg_path = store.join("out.svg");
+    let out = bin()
+        .arg("--store")
+        .arg(&store)
+        .args([
+            "export",
+            "--format",
+            "svg",
+            "--actor",
+            "llm_actor",
+            "--out",
+            svg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"], "gate_required", "got: {v}");
+    let rid = v["request_id"].as_str().unwrap().to_owned();
+
+    // 人工签发 → token 走 env（C-08：不落 argv）。
+    let ap = run(&store, &["gate", "approve", "--request", &rid]);
+    let token = ap["token"].as_str().unwrap().to_owned();
+    let out2 = bin()
+        .arg("--store")
+        .arg(&store)
+        .args([
+            "export",
+            "--format",
+            "svg",
+            "--actor",
+            "llm_actor",
+            "--out",
+            svg_path.to_str().unwrap(),
+        ])
+        .env("GATE_TOKEN", &token)
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&out2.stdout)
+    );
+    let svg = std::fs::read_to_string(&svg_path).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(!svg.contains("<script"), "C-15: script 必须被 escape");
+    assert!(svg.contains("&lt;script&gt;"));
+    assert!(!svg.contains("javascript:"));
+
+    std::fs::remove_dir_all(&store).ok();
+}

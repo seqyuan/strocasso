@@ -38,7 +38,7 @@
 | 字体度量 | ✅ `InterMetrics`（metrics_v1，Inter OFL 内嵌，ttf-parser+rustybuzz，ADR-0008）；StubMetrics 保留测试/回退 | CJK 1em fallback 约定；variations 未暴露 |
 | diffusion worker | `StubDiffusion`（确定性占位产物） | Track B GPU sidecar，走 `DiffusionWorker` trait |
 | 元数据存储 | `state.json` + `gate.json`（原子 tmp+rename） | rusqlite head CAS + 内容寻址对象（存储契约已定义，v0.6 §5.5） |
-| SVG 导出消毒 | 导入消毒已绿（C-15）；SVG 导出尚未实装 | 随 SVG 导出功能落地 |
+| SVG 导出消毒 | ✅ 导入+导出全绿（C-15）：render::export_svg 消毒 + MCP/CLI 闸门导出 | — |
 | A0.5 鲁棒性 | k=1、单模型（qwen4-max）、30 fixtures | k=3 多数表决 + 跨模型复现（可选） |
 | 冲突诊断 | 贪心移除 v1（单移除可解集） | IIS 精化 v2（open_questions #3） |
 | 依赖闭包 | 一跳邻居 | 全传递闭包 |

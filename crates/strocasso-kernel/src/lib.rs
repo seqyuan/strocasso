@@ -341,6 +341,23 @@ impl Kernel {
         self.store.commit(&self.head()).unwrap().clone()
     }
 
+    /// C-15：SVG 导出（经 RenderBackend trait，消毒在 render）。
+    pub fn export_svg(&mut self) -> Result<String, KernelError> {
+        let render = self.render.clone().ok_or(KernelError::RenderUnavailable)?;
+        let d = self.describe(Lod::Full, false);
+        let values: BTreeMap<ElementId, Rect> = d
+            .elements
+            .iter()
+            .map(|e| {
+                let [x, y, w, h] = e.bbox_px;
+                (e.id.clone(), Rect { x, y, w, h })
+            })
+            .collect();
+        render
+            .export_svg(&self.scene, &values)
+            .map_err(KernelError::Unsupported)
+    }
+
     pub fn gate(&self) -> &dyn Gate {
         self.gate.as_ref()
     }

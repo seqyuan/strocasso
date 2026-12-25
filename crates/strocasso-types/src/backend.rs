@@ -81,4 +81,13 @@ pub trait RenderBackend: Send + Sync {
     ) -> Result<Vec<u8>, String> {
         Err("raster_not_supported".into())
     }
+
+    /// C-15：SVG 导出（消毒）。默认不支持；实装在 render。
+    fn export_svg(
+        &self,
+        _scene: &Scene,
+        _values: &BTreeMap<ElementId, Rect>,
+    ) -> Result<String, String> {
+        Err("svg_export_not_supported".into())
+    }
 }

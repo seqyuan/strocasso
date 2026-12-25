@@ -126,7 +126,7 @@ pub struct FreezeParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ExportParams {
     pub actor: String,
-    /// A0: scene_json；svg/png 待 A2
+    /// scene_json | svg（C-15 消毒）
     pub format: String,
     pub gate_token: Option<String>,
 }
@@ -371,13 +371,13 @@ impl StrocassoServer {
         }
     }
 
-    /// 导出（闸门 op；A0 仅 scene_json）。
+    /// 导出（闸门 op；scene_json / svg，C-15 消毒）。
     #[tool(
         name = "export",
-        description = "Export scene (A0: scene_json). Gated: requires gate token from human approval; agent cannot self-sign."
+        description = "Export scene (scene_json | svg). Gated: requires gate token from human approval; agent cannot self-sign. SVG is sanitized (no script/external refs, C-15)."
     )]
     pub async fn export(&self, Parameters(p): Parameters<ExportParams>) -> Result<String, String> {
-        let s = self.state.lock().await;
+        let mut s = self.state.lock().await;
         let target = json!({"format": p.format});
         match s
             .gate
@@ -395,12 +395,11 @@ impl StrocassoServer {
                 return Err(json!({"error": "gate_denied", "reason": reason}).to_string());
             }
         }
-        if p.format != "scene_json" {
-            return Err(
-                json!({"error": "unsupported_format_in_A0", "format": p.format}).to_string(),
-            );
+        match p.format.as_str() {
+            "scene_json" => Ok(serde_json::to_string(s.kernel.scene()).unwrap()),
+            "svg" => s.kernel.export_svg().map_err(|e| e.to_json().to_string()),
+            other => Err(json!({"error": "unsupported_format", "format": other}).to_string()),
         }
-        Ok(serde_json::to_string(s.kernel.scene()).unwrap())
     }
 
     /// 场景信息。

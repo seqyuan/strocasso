@@ -283,6 +283,146 @@ impl RenderBackend for HeadlessRenderer {
         self.render_png(scene, values, mode)
             .map_err(|e| e.to_string())
     }
+
+    /// C-15：SVG 导出（消毒）。
+    fn export_svg(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+    ) -> Result<String, String> {
+        export_svg(scene, values).map_err(|e| e.to_string())
+    }
+}
+
+/// C-15：SVG 导出（导出半）。自生成干净 SVG：文本 XML escape、颜色白名单、
+/// 无 script/外部引用/远程实体。确定性：元素 (z,id) 排序，stroke 按 ID 序。
+/// 文本画基线近似（y + font_size）；ghost stroke 以 opacity 0.35 保留（过程可见性）。
+pub fn export_svg(
+    scene: &Scene,
+    values: &BTreeMap<ElementId, Rect>,
+) -> Result<String, RenderError> {
+    let w = scene.canvas.w;
+    let h = scene.canvas.h;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Err(RenderError::InvalidCanvas);
+    }
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n"
+    );
+    let mut els: Vec<_> = scene.elements.iter().collect();
+    els.sort_by(|a, b| a.1.z.cmp(&b.1.z).then_with(|| a.0.cmp(b.0)));
+    for (id, el) in els {
+        if el.state == ElementState::Deprecated || el.kind == ElementType::Group {
+            continue;
+        }
+        let Some(r) = values.get(id) else { continue };
+        if el.kind == ElementType::Text {
+            let text = el.payload.get("text").and_then(Value::as_str).unwrap_or("");
+            let fs = el
+                .style_resolved
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(12.0);
+            out.push_str(&format!(
+                "  <text x=\"{}\" y=\"{}\" font-size=\"{fs}\" fill=\"#141414\">{}</text>\n",
+                r.x,
+                r.y + fs,
+                xml_escape(text)
+            ));
+        } else {
+            let fill = validated_color(
+                el.style_resolved
+                    .get("fill")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#e8e8e8"),
+            );
+            out.push_str(&format!(
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{fill}\" stroke=\"#3c3c3c\" stroke-width=\"1\"/>\n",
+                r.x, r.y, r.w, r.h
+            ));
+        }
+    }
+    for st in scene.strokes.values() {
+        if st.state == StrokeState::Deprecated {
+            continue;
+        }
+        let pts: Vec<(f64, f64)> = st
+            .geometry
+            .control_points
+            .iter()
+            .map(|[x, y]| (x * scene.canvas.w, y * scene.canvas.h))
+            .collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let mut d = format!("M {} {}", pts[0].0, pts[0].1);
+        match st.geometry.kind {
+            strocasso_types::GeometryKind::Bezier => {
+                let mut i = 1;
+                while i + 2 < pts.len() {
+                    d.push_str(&format!(
+                        " C {} {} {} {} {} {}",
+                        pts[i].0,
+                        pts[i].1,
+                        pts[i + 1].0,
+                        pts[i + 1].1,
+                        pts[i + 2].0,
+                        pts[i + 2].1
+                    ));
+                    i += 3;
+                }
+                while i < pts.len() {
+                    d.push_str(&format!(" L {} {}", pts[i].0, pts[i].1));
+                    i += 1;
+                }
+            }
+            strocasso_types::GeometryKind::Polyline => {
+                for p in &pts[1..] {
+                    d.push_str(&format!(" L {} {}", p.0, p.1));
+                }
+            }
+        }
+        if st.geometry.closure == strocasso_types::Closure::Closed {
+            d.push_str(" Z");
+        }
+        let opacity = if st.state == StrokeState::Ghost {
+            " opacity=\"0.35\""
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "  <path d=\"{d}\" fill=\"none\" stroke=\"#141414\" stroke-width=\"2\"{opacity}/>\n"
+        ));
+    }
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+/// XML 文本 escape（C-15）：控制字符剥离（\n\t 保留）。
+fn xml_escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&apos;"),
+            c if c.is_control() && c != '\n' && c != '\t' => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// 颜色白名单：仅 #RRGGBB 通过；url()/javascript:/expression 等一律落回默认灰。
+fn validated_color(s: &str) -> String {
+    let t = s.trim();
+    if t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        t.to_lowercase()
+    } else {
+        "#e8e8e8".into()
+    }
 }
 
 fn parse_color(s: &str) -> Color {

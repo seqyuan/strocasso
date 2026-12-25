@@ -97,9 +97,9 @@ UI 拖拽一次手势 = 一个 commit；拖拽期间预览非权威（WS 广播�
 单租户 ≠ 单用户：一个信任域，多客户端、多 scene、可能多用户。不做跨租户隔离机器；`scene_id` 命名空间与认证钩子保留扩展。多客户端靠乐观并发 + 幂等 + 闸门。
 - 强制：架构约束（无 tenant 字段/隔离层）；README/设计文档声明。
 
-### C-15 导入/导出消毒 `[G][R]`
+### C-15 导入/导出消毒 `[G]`
 外部 scene.json 导入视为不可信数据（描述/标注文本分隔处理）；SVG 导出剥离 script/外部引用/远程实体。
-- 测试：`kernel::c15_import_sanitize`（绿）；`render::c15_svg_export_sanitize`（A2 待实现）
+- 测试：`kernel::c15_import_sanitize`（绿）；`render::c15_svg_export_sanitize`（绿）；`cli::c15_export_svg_gate_and_sanitize`（闸门+消毒 e2e，绿）
 
 ---
 
@@ -153,7 +153,7 @@ types  ✗→ 任何内部 crate
 | C-12 | kernel::c12_declared_only_cannot_freeze / kernel::c12_freeze_with_measured_critique | — | A0/B0 ✅ |
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |
 | C-14 | solver::c14_* / kernel::c14_rejection_has_repair_options | — | A0 ✅ |
-| C-15 | kernel::c15_import_sanitize | c15_svg_export_sanitize | A0 ✅/A2 |
+| C-15 | kernel::c15_import_sanitize / render::c15_svg_export_sanitize / cli::c15_export_svg_gate_and_sanitize | — | A0/P4 ✅ |
 | C-16 | kernel::c16_gesture_coalescing / rest::rest_smoke | — | A1b ✅ |
 | C-17 | dep-check / kernel::c17_cache_not_authority | — | A0 ✅ |
 | C-18 | kernel::c18_diffusion_writeback_content_only | — | A2 ✅ |

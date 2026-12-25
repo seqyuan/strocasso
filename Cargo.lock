@@ -1896,6 +1896,7 @@ name = "strocasso-render"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "strocasso-kernel",
  "strocasso-types",
  "thiserror",
  "tiny-skia",

@@ -86,6 +86,15 @@ enum Cmd {
         #[arg(long, default_value = "8080")]
         port: u16,
     },
+    /// 导出（闸门 op；token 走 GATE_TOKEN env，不落 argv，C-08）
+    Export {
+        #[arg(long, default_value = "scene_json")]
+        format: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "cli_user")]
+        actor: String,
+    },
     /// 闸门（人工通道）
     Gate {
         #[command(subcommand)]
@@ -336,6 +345,30 @@ fn main() {
                     std::process::exit(1);
                 }
             });
+        }
+        Cmd::Export { format, out, actor } => {
+            let mut k = load_kernel(&cli.store, gate.clone());
+            let token = std::env::var("GATE_TOKEN").ok();
+            let target = json!({"format": format});
+            match gate.authorize(&actor, "export", &target, token.as_deref()) {
+                strocasso_gate::GateOutcome::Allowed => {}
+                strocasso_gate::GateOutcome::Required { request_id } => {
+                    save_gate(&cli.store, &gate);
+                    fail(
+                        json!({"error": "gate_required", "request_id": request_id, "op": "export"}),
+                    );
+                }
+                strocasso_gate::GateOutcome::Denied { reason } => {
+                    fail(json!({"error": "gate_denied", "reason": reason}));
+                }
+            }
+            let content = match format.as_str() {
+                "svg" => k.export_svg().unwrap_or_else(|e| fail(e.to_json())),
+                "scene_json" => serde_json::to_string_pretty(k.scene()).unwrap(),
+                other => fail(json!({"error": "unsupported_format", "format": other})),
+            };
+            std::fs::write(&out, content).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
+            println!("{}", json!({"exported": out, "format": format}));
         }
         Cmd::Gate { action } => match action {
             GateCmd::Requests => {
