@@ -2,6 +2,7 @@
 name = "strocasso-jobs"
 description = "Job manager (idempotent, async) + event bus; mutation-job validation hook for A2 (C-05)"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -2,6 +2,7 @@
 name = "strocasso-render"
 description = "Headless renderer: tiny-skia pure Rust (no GPU/system fonts), computed geometry, content-keyed cache (C-17)"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

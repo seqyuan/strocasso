@@ -1,0 +1,65 @@
+# Strocasso 文档站配置（mkdocs-material，ADR-0007；与 seqyuan/ennote 同框架）。
+# 策展页在 manual/；contracts/报告/ADR/部署经 include 插件拉取仓库源文件（单一事实源）。
+# 构建输出 _site/，由 .github/workflows/pages.yml 发布到 GitHub Pages。
+site_name: Strocasso
+site_description: 面向 LLM/agent 的可操控构图系统——约束即接口，渲染即查询，感知即证据
+site_url: https://seqyuan.github.io/strocasso/
+repo_url: https://github.com/seqyuan/strocasso
+repo_name: seqyuan/strocasso
+edit_uri: edit/main/manual/
+
+docs_dir: manual
+site_dir: _site
+
+theme:
+  name: material
+  language: zh
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: 切换到深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: 切换到浅色模式
+  features:
+    - navigation.top
+    - navigation.tracking
+    - navigation.sections
+    - content.code.copy
+    - search.highlight
+    - toc.follow
+
+nav:
+  - 首页: index.md
+  - 架构: architecture.md
+  - 契约: contracts.md
+  - 接口:
+      - CLI: api/cli.md
+      - MCP 工具面: api/mcp.md
+  - 实验:
+      - A0.5 盲回路证伪: eval/a05.md
+      - B0 Critic 校准: eval/b0.md
+  - 决策记录: adr.md
+  - 部署: deploy.md
+  - 开发: development.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  - include-markdown

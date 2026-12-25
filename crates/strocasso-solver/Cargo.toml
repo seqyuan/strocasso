@@ -2,6 +2,7 @@
 name = "strocasso-solver"
 description = "Cassowary-style incremental layout solver: priorities, stay/anchor, conflict diagnosis, deterministic rules (C-13/C-14)"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

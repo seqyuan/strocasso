@@ -2,6 +2,7 @@
 name = "strocasso-gate"
 description = "Gate: approval state machine, single-use tokens, local stub (C-08). Agent cannot self-sign."
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

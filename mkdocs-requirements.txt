@@ -1,0 +1,6 @@
+# Documentation build dependencies (ADR-0007). Pinned to the installed minor
+# series so a new release cannot break the site between reviews; bump
+# deliberately and rebuild locally (--strict) before merging.
+mkdocs~=1.6.1
+mkdocs-material~=9.6.23
+mkdocs-include-markdown-plugin~=7.3.2

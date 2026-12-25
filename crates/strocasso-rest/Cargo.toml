@@ -2,6 +2,7 @@
 name = "strocasso-rest"
 description = "REST/WS interface for UI (same kernel as MCP; not the only interface). Gestures, jobs, events, minimal canvas."
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

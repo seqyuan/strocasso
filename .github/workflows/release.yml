@@ -1,0 +1,192 @@
+name: Release
+
+# Rust binary release (strocasso CLI, Form A single binary).
+# Safety skeleton adapted from seqyuan/ennote release.yml (ADR-0007):
+# CI-green gate for the tagged SHA, tag-ref assertion, version match,
+# Sigstore provenance attestation, SHA256SUMS, exception audit in notes.
+# cargo-dist (repo-engineering §7) deferred: its download channel is unusable
+# from the dev machine; hand-rolled matrix is fully verifiable locally.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      skip_ci_gate_reason:
+        description: "Publish even though CI is not green for this commit. The reason is recorded in the release notes; empty means the gate applies."
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+  id-token: write
+  attestations: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      skip_reason: ${{ steps.ci-gate.outputs.skip_reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # A tag push says nothing about the ref type or the version inside it.
+      - name: Assert tag ref and workspace version match
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "::error::release must run on a tag ref; got '${GITHUB_REF_TYPE:-unknown}' for '${GITHUB_REF_NAME}'. Re-run with the tag selected."
+            exit 1
+          fi
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$tag" != "$ver" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match workspace version ${ver}; bump Cargo.toml or retag."
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} == workspace version ${ver}"
+
+      # The release must not produce artifacts for a commit the project's own CI
+      # rejected (ennote v0.15.0 lesson). Escape hatch is a maintainer decision
+      # for infrastructure outages, recorded in the release notes — not a red
+      # build to ignore.
+      - name: Require CI to be green for the tagged commit
+        id: ci-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          SKIP_REASON_VARIABLE: ${{ vars.STROCASSO_SKIP_CI_GATE }}
+          SKIP_REASON_INPUT: ${{ github.event.inputs.skip_ci_gate_reason }}
+        run: |
+          set -euo pipefail
+          skip_reason=""
+          if [ -n "${SKIP_REASON_VARIABLE:-}" ]; then
+            skip_reason="repository variable STROCASSO_SKIP_CI_GATE=${SKIP_REASON_VARIABLE}"
+          elif [ -n "${SKIP_REASON_INPUT:-}" ]; then
+            skip_reason="workflow_dispatch reason: ${SKIP_REASON_INPUT}"
+          fi
+          if [ -n "$skip_reason" ]; then
+            printf 'skip_reason=%s\n' "$skip_reason" >> "$GITHUB_OUTPUT"
+            echo "::warning::CI gate skipped via ${skip_reason}; ${GITHUB_REF_NAME} ships without a green CI run for ${SHA}."
+            exit 0
+          fi
+          workflow_id="$(gh api --paginate "repos/${REPO}/actions/workflows" \
+            --jq '.workflows[] | select(.name == "CI") | .id')"
+          if [ -z "$workflow_id" ]; then
+            echo "::error::no workflow named 'CI' is registered on ${REPO}; the gate refuses to publish."
+            exit 1
+          fi
+          run_id="$(gh api --paginate "repos/${REPO}/actions/workflows/${workflow_id}/runs?head_sha=${SHA}&event=push" \
+            --jq '.workflow_runs[] | select(.conclusion == "success") | .id' | head -1)"
+          if [ -z "$run_id" ]; then
+            echo "::error::no green CI push run for ${SHA}. Fix CI, or record an exception via workflow_dispatch reason / STROCASSO_SKIP_CI_GATE variable."
+            exit 1
+          fi
+          echo "CI green for ${SHA}: run ${run_id}"
+
+  build:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-13
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked -p strocasso-cli --target ${{ matrix.target }}
+      - name: Package (unix)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          set -euo pipefail
+          staging="strocasso-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$staging"
+          cp "target/${{ matrix.target }}/release/strocasso" "$staging/"
+          cp LICENSE-MIT LICENSE-APACHE README.md "$staging/"
+          tar czf "$staging.tar.gz" "$staging"
+      - name: Package (windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $staging = "strocasso-${{ github.ref_name }}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/strocasso.exe" "$staging/"
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, README.md "$staging/"
+          Compress-Archive -Path $staging -DestinationPath "$staging.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: strocasso-${{ matrix.target }}
+          path: strocasso-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum strocasso-* > SHA256SUMS
+          cat SHA256SUMS
+      # Keyless Sigstore attestation: verifiable against the workflow identity,
+      # no project-held signing key. Public-repository feature.
+      - name: Attest build provenance (public source only)
+        if: ${{ github.event.repository.visibility == 'public' }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            artifacts/strocasso-*
+            artifacts/SHA256SUMS
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/strocasso-*
+            artifacts/SHA256SUMS
+          fail_on_unmatched_files: true
+      # The exception leaves a trace where a downloader can see it.
+      - name: Record CI gate exception in release notes
+        if: needs.gate.outputs.skip_reason != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SKIP_REASON: ${{ needs.gate.outputs.skip_reason }}
+        run: |
+          set -euo pipefail
+          existing="$(gh release view "$TAG" --json body --jq .body)"
+          gh release edit "$TAG" --notes "${existing}
+
+          ---
+          **CI gate exception:** this release shipped without a green CI run for its commit. Reason: ${SKIP_REASON}"

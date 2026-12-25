@@ -2,6 +2,7 @@
 name = "strocasso-fonts"
 description = "Font metrics: kernel synchronous dependency (fit_content). Stub v1 until Inter vendored (open_questions #6)"
 version.workspace = true
+publish.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
