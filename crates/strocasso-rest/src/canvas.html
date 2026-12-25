@@ -11,6 +11,7 @@
   #log { background: #111; color: #9f9; padding: 8px; height: 200px; overflow-y: auto; font-family: monospace; font-size: 11px; }
   button { margin: 2px; }
   .req { border: 1px solid #ccc; padding: 4px; margin: 4px 0; background: #fff; }
+  #paintstate { font-size: 12px; color: #555; margin: 4px 0; }
 </style>
 </head>
 <body>
@@ -18,8 +19,10 @@
 <div id="wrap">
   <canvas id="cv" width="1200" height="800" style="width:720px;height:480px"></canvas>
   <div id="side">
-    <button onclick="refresh()">刷新</button>
+    <button onclick="refresh(); scheduleRender('formal')">刷新</button>
     <button onclick="loadReqs()">闸门请求</button>
+    <label><input type="checkbox" id="wf" onchange="draw()"> 线框叠加</label>
+    <div id="paintstate">画面: 等待首次成像…</div>
     <div id="reqs"></div>
     <h4>事件流（WS）</h4>
     <div id="log"></div>
@@ -29,24 +32,38 @@
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const SCALE = 720 / 1200;
 let elements = [], drag = null, ghosts = {};
+let baseImg = null, imgMode = null, imgCommit = null;
 
 function log(m) {
   const d = document.getElementById('log');
   d.textContent += m + '\n'; d.scrollTop = d.scrollHeight;
 }
+function badge() {
+  document.getElementById('paintstate').textContent = baseImg
+    ? '画面: ' + imgMode + ' @ ' + (imgCommit || '?')
+    : '画面: 线框（等待成像）';
+}
 async function refresh() {
   const d = await (await fetch('/describe?lod=full')).json();
   elements = d.elements.filter(e => e.visibility === 'visible');
-  draw();
+  imgCommit = d.commit;
+  draw(); badge();
 }
 function draw() {
   ctx.clearRect(0, 0, 1200, 800);
-  for (const e of elements) {
-    const [x, y, w, h] = e.bbox_px;
-    ctx.fillStyle = '#e8e8e8'; ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = '#444'; ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = '#222'; ctx.font = '14px sans-serif';
-    ctx.fillText(e.id + ' (' + e.role + ')', x + 4, y + 16);
+  if (baseImg) ctx.drawImage(baseImg, 0, 0, 1200, 800);
+  if (!baseImg || document.getElementById('wf').checked) {
+    for (const e of elements) {
+      const [x, y, w, h] = e.bbox_px;
+      if (baseImg) { // 叠加模式：只描边，不遮画面
+        ctx.strokeStyle = 'rgba(70,70,70,0.55)'; ctx.strokeRect(x, y, w, h);
+      } else { // 无成像时的线框兜底
+        ctx.fillStyle = '#e8e8e8'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#444'; ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = '#222'; ctx.font = '14px sans-serif';
+        ctx.fillText(e.id + ' (' + e.role + ')', x + 4, y + 16);
+      }
+    }
   }
   for (const g of Object.values(ghosts)) {
     ctx.strokeStyle = '#e67e22'; ctx.setLineDash([6, 4]);
@@ -54,6 +71,52 @@ function draw() {
     ctx.setLineDash([]);
   }
 }
+
+// —— 实时成像：commit → draft 快显；静默 600ms → formal 定稿。
+//    请求合并（只留最新一次）+ 序号守卫（旧图不覆盖新图）。服务端零改动。
+let rendering = false, pendingMode = null, renderSeq = 0, idleTimer = null;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function scheduleRender(mode) {
+  pendingMode = mode;
+  pumpRender();
+}
+function pokeIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => scheduleRender('formal'), 600);
+}
+async function pumpRender() {
+  if (rendering || !pendingMode) return;
+  rendering = true;
+  const mode = pendingMode; pendingMode = null;
+  const mySeq = ++renderSeq;
+  try {
+    const j = await (await fetch('/render', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode})})).json();
+    if (!j.job_id) { log('render 拒绝: ' + JSON.stringify(j)); }
+    else {
+      for (let i = 0; i < 150; i++) { // 轮询上限 ~12s
+        const s = await (await fetch('/jobs/' + j.job_id)).json();
+        const st = s.job && s.job.status;
+        if (st === 'succeeded' && s.result && s.result.png_base64) {
+          const img = new Image();
+          img.onload = () => {
+            if (mySeq !== renderSeq) return; // 已有更新的成像任务，丢弃旧图
+            baseImg = img; imgMode = mode; draw(); badge();
+          };
+          img.src = 'data:image/png;base64,' + s.result.png_base64;
+          break;
+        }
+        if (st === 'failed' || st === 'cancelled') {
+          log('render ' + st + ': ' + JSON.stringify(s.job.error)); break;
+        }
+        await sleep(80);
+      }
+    }
+  } catch (e) { log('render 异常: ' + e); }
+  rendering = false;
+  if (pendingMode) pumpRender(); // 成像期间又有新 commit → 补一轮
+}
+
 function hit(mx, my) {
   for (let i = elements.length - 1; i >= 0; i--) {
     const [x, y, w, h] = elements[i].bbox_px;
@@ -91,10 +154,10 @@ cv.addEventListener('mouseup', async ev => {
   if (!drag) return;
   const d = drag; drag = null; delete ghosts[d.gid];
   const r = await (await fetch('/gestures/end', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({gesture_id: d.gid})})).json();
+    body: JSON.stringify({gesture_id: d.gesture_id})})).json();
   if (r.error) { log('end 拒绝（可能 stale）: ' + JSON.stringify(r)); }
   else log('commit ' + r.result_commit + '（一次手势一个 commit）');
-  refresh();
+  refresh(); // WS committed 亦会触发 refresh + 成像；此处兜底断线情形
 });
 async function loadReqs() {
   const rs = await (await fetch('/gate/requests')).json();
@@ -116,11 +179,12 @@ const ws = new WebSocket(`ws://${location.host}/events`);
 ws.onmessage = m => {
   const e = JSON.parse(m.data);
   log('WS ' + m.data.slice(0, 120));
-  if (e.event === 'committed') refresh();
+  if (e.event === 'committed') { refresh(); scheduleRender('draft'); pokeIdle(); }
   if (e.event === 'gesture_preview') { ghosts[e.gesture_id] = {rect: e.rect}; draw(); }
   if (e.event === 'gesture_ended') { delete ghosts[e.gesture_id]; draw(); }
 };
-refresh();
+ws.onclose = () => log('WS 断开：实时成像停用，手动刷新仍可用');
+refresh().then(() => { scheduleRender('draft'); pokeIdle(); });
 </script>
 </body>
 </html>

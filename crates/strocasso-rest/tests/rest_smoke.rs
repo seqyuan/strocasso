@@ -178,3 +178,71 @@ async fn rest_apply_gesture_ws_render() {
         .unwrap();
     assert!(page.contains("Strocasso Canvas"));
 }
+
+/// 实时成像接线：draft 快显 job 可产出 PNG；画布页含 draft→formal 管线标记。
+#[tokio::test]
+async fn canvas_realtime_paint_wiring() {
+    let (base, _dir) = setup().await;
+    let client = reqwest::Client::new();
+
+    let _: Value = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor": "llm_actor", "intent": "t",
+            "ops": [{"op": "add_element", "id": "el_a", "role": "box", "type": "shape",
+                     "size": {"w": 200, "h": 100}, "at": {"x": 100, "y": 100}}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // draft 模式（commit 后快显路径）
+    let j: Value = client
+        .post(format!("{base}/render"))
+        .json(&json!({"mode": "draft"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let jid = j["job_id"].as_str().unwrap().to_string();
+    let mut png = String::new();
+    for _ in 0..50 {
+        let s: Value = client
+            .get(format!("{base}/jobs/{jid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if s["job"]["status"] == "succeeded" {
+            png = s["result"]["png_base64"].as_str().unwrap().to_string();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(png.len() > 100, "draft render job 产出 PNG");
+
+    // 画布页含实时成像管线（draft 快显 + 静默 formal + base64 贴图）
+    let page = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for marker in [
+        "scheduleRender",
+        "pumpRender",
+        "pokeIdle",
+        "data:image/png;base64,",
+        "scheduleRender('draft')",
+        "scheduleRender('formal')",
+    ] {
+        assert!(page.contains(marker), "画布页缺少接线标记: {marker}");
+    }
+}
