@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # schemars 0.8（types）与 1.x（rmcp）共存是刻意设计（ADR-0005）；
+      # 升 1.x 破坏 schema 单一事实源，须整体迁移时手动做。
+      - dependency-name: "schemars"
+      # sha2 0.11（RustCrypto 新 API）破坏现有 digest 用法；手动评估再升。
+      - dependency-name: "sha2"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
