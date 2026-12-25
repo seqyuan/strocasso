@@ -66,6 +66,11 @@ enum Cmd {
     Info,
     /// MCP stdio 服务（agent 接入）
     Serve,
+    /// REST/WS + 画布服务（UI 接入）
+    ServeHttp {
+        #[arg(long, default_value = "8080")]
+        port: u16,
+    },
     /// 闸门（人工通道）
     Gate {
         #[command(subcommand)]
@@ -231,6 +236,28 @@ fn main() {
             rt.block_on(async {
                 if let Err(e) = strocasso_mcp::serve_stdio(cli.store).await {
                     eprintln!("serve error: {e}");
+                    std::process::exit(1);
+                }
+            });
+        }
+        Cmd::ServeHttp { port } => {
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            rt.block_on(async {
+                let gate = load_gate(&cli.store);
+                let jobs = strocasso_jobs::JobManager::new();
+                let kernel = load_kernel(&cli.store, gate.clone());
+                let kernel = strocasso_rest::wire_events(kernel, &jobs);
+                let state = strocasso_rest::RestState {
+                    kernel: std::sync::Arc::new(tokio::sync::Mutex::new(kernel)),
+                    gate,
+                    jobs,
+                    store: cli.store.clone(),
+                    renderer: std::sync::Arc::new(strocasso_render::HeadlessRenderer::new()),
+                };
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                eprintln!("canvas: http://{addr}/");
+                if let Err(e) = strocasso_rest::serve(state, addr).await {
+                    eprintln!("serve-http error: {e}");
                     std::process::exit(1);
                 }
             });

@@ -19,6 +19,8 @@ strocasso-fonts = { path = "../strocasso-fonts" }
 strocasso-evidence = { path = "../strocasso-evidence" }
 strocasso-gate = { path = "../strocasso-gate" }
 strocasso-mcp = { path = "../strocasso-mcp" }
+strocasso-rest = { path = "../strocasso-rest" }
+strocasso-jobs = { path = "../strocasso-jobs" }
 clap = { version = "4", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true

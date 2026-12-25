@@ -77,9 +77,9 @@ suppress_detail/T3 生成/diffusion 回写必须 pin `base_commit` + **依赖闭
 失败原子拒绝 + `conflicts + explanation + repair_options`；引用环提交时检测拒绝；不自动降级 required。
 - 测试：`solver::c14_conflict_atomic_rejection` / `c14_cycle_rejected`（绿）；`kernel::c14_rejection_has_repair_options`（绿）
 
-### C-16 手势合并（A1b） `[ ]`
-UI 拖拽一次手势 = 一个 commit；拖拽期间 WS 预览非权威。
-- 测试：`kernel::c16_gesture_coalescing`（A1b）
+### C-16 手势合并（A1b） `[G]`
+UI 拖拽一次手势 = 一个 commit；拖拽期间预览非权威（WS 广播，不移动 head）；end 时乐观并发（base 过期 → StaleBase）。
+- 测试：`kernel::c16_gesture_coalescing`（绿）；`rest::rest_smoke`（HTTP 手势 + WS 事件，绿）
 
 ---
 
@@ -154,6 +154,6 @@ types  ✗→ 任何内部 crate
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |
 | C-14 | solver::c14_* / kernel::c14_rejection_has_repair_options | — | A0 ✅ |
 | C-15 | kernel::c15_import_sanitize | c15_svg_export_sanitize | A0 ✅/A2 |
-| C-16 | — | c16_gesture_coalescing | A1b |
+| C-16 | kernel::c16_gesture_coalescing / rest::rest_smoke | — | A1b ✅ |
 | C-17 | dep-check / kernel::c17_cache_not_authority | — | A0 ✅ |
 | C-18 | — | c18_diffusion_writeback_content_only | A2 |

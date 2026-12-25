@@ -1,0 +1,180 @@
+//! REST/WS 集成测试：apply/describe/手势/WS 事件/render job。
+
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use strocasso_evidence::InMemoryEvidence;
+use strocasso_fonts::StubMetrics;
+use strocasso_gate::LocalGateStub;
+use strocasso_jobs::JobManager;
+use strocasso_kernel::Kernel;
+use strocasso_render::HeadlessRenderer;
+use strocasso_rest::{router, wire_events, RestState};
+
+async fn setup() -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().to_path_buf();
+    let gate = Arc::new(LocalGateStub::new());
+    let jobs = JobManager::new();
+    let kernel = Kernel::new(
+        strocasso_kernel::dag::empty_scene("s_rest", Default::default()),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        gate.clone(),
+    );
+    let kernel = wire_events(kernel, &jobs);
+    kernel.save(&store).unwrap();
+    let state = RestState {
+        kernel: Arc::new(tokio::sync::Mutex::new(kernel)),
+        gate,
+        jobs,
+        store,
+        renderer: Arc::new(HeadlessRenderer::new()),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    (format!("http://{addr}"), dir)
+}
+
+#[tokio::test]
+async fn rest_apply_gesture_ws_render() {
+    let (base, _dir) = setup().await;
+    let client = reqwest::Client::new();
+
+    // apply_ops
+    let r: Value = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor": "llm_actor", "intent": "t",
+            "ops": [{"op": "add_element", "id": "el_a", "role": "box", "type": "shape",
+                     "size": {"w": 200, "h": 100}, "at": {"x": 100, "y": 100}}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "committed");
+
+    // describe
+    let d: Value = client
+        .get(format!("{base}/describe?lod=full"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["elements"].as_array().unwrap().len(), 1);
+
+    // WS 订阅
+    let ws_url = base.replace("http://", "ws://") + "/events";
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+
+    // 手势：begin → 5 preview → end（单 commit）
+    let g: Value = client
+        .post(format!("{base}/gestures/begin"))
+        .json(&json!({"actor": "canvas_user", "element": "el_a"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let gid = g["gesture_id"].as_str().unwrap().to_string();
+    for i in 1..=5 {
+        let _: Value = client
+            .post(format!("{base}/gestures/preview"))
+            .json(&json!({"gesture_id": gid, "dx": i as f64 * 10.0, "dy": 0.0}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    }
+    let info: Value = client
+        .get(format!("{base}/scene_info"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["head"], "cm_0002", "预览不移动 head");
+    let end: Value = client
+        .post(format!("{base}/gestures/end"))
+        .json(&json!({"gesture_id": gid}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(end["status"], "committed");
+    let info2: Value = client
+        .get(format!("{base}/scene_info"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info2["head"], "cm_0003", "一次手势一个 commit");
+
+    // WS 收到 committed 事件
+    let mut got_commit = false;
+    for _ in 0..30 {
+        if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) = ws.next().await {
+            let e: Value = serde_json::from_str(&t).unwrap();
+            if e["event"] == "committed" {
+                got_commit = true;
+                break;
+            }
+        }
+    }
+    assert!(got_commit, "WS 推送 committed");
+
+    // render job
+    let j: Value = client
+        .post(format!("{base}/render"))
+        .json(&json!({"mode": "formal"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let jid = j["job_id"].as_str().unwrap().to_string();
+    let mut done = false;
+    for _ in 0..50 {
+        let s: Value = client
+            .get(format!("{base}/jobs/{jid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if s["job"]["status"] == "succeeded" {
+            assert!(s["result"]["png_base64"].as_str().unwrap().len() > 100);
+            done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done, "render job 完成");
+
+    // 画布页
+    let page = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Strocasso Canvas"));
+}

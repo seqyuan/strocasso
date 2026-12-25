@@ -672,12 +672,75 @@ fn c05_mutation_job_three_branches() {
     todo!()
 }
 
+/// C-16：手势合并——N 次预览零 commit，end 单个 commit（A1b 转绿）。
 #[test]
-#[ignore = "A1b: C-16 手势合并未实现"]
 fn c16_gesture_coalescing() {
-    todo!()
-}
+    use std::sync::Mutex;
+    struct CollectSink(Mutex<Vec<strocasso_types::Event>>);
+    impl strocasso_types::EventSink for CollectSink {
+        fn emit(&self, e: strocasso_types::Event) {
+            self.0.lock().unwrap().push(e);
+        }
+    }
+    let sink = Arc::new(CollectSink(Mutex::new(vec![])));
+    let mut k = kernel().with_events(sink.clone());
+    add_main(&mut k);
+    let head0 = k.head();
 
+    let gid = k
+        .begin_gesture("canvas_user", &ElementId::from("el_main"))
+        .unwrap();
+    for i in 1..=10 {
+        k.gesture_preview(&gid, i as f64 * 3.0, 0.0).unwrap();
+    }
+    assert_eq!(k.head(), head0, "C-16：预览不产生 commit");
+    let previews = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, strocasso_types::Event::GesturePreview { .. }))
+        .count();
+    assert_eq!(previews, 10, "预览事件广播");
+
+    let r = k.end_gesture(&gid).unwrap();
+    assert_ne!(k.head(), head0);
+    assert_eq!(r.diff.moved.len(), 1);
+    let d = k.describe(Lod::Full, false);
+    let b = d
+        .elements
+        .iter()
+        .find(|e| e.id.0 == "el_main")
+        .unwrap()
+        .bbox_px;
+    assert!((b[0] - (180.0 + 30.0)).abs() < 1e-6, "累计位移 30px");
+    // 只有一个 gesture commit
+    let ended = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                strocasso_types::Event::GestureEnded {
+                    commit: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(ended, 1);
+
+    // cancel 路径：无 commit。
+    let g2 = k
+        .begin_gesture("canvas_user", &ElementId::from("el_main"))
+        .unwrap();
+    k.gesture_preview(&g2, 50.0, 50.0).unwrap();
+    let h = k.head();
+    k.cancel_gesture(&g2);
+    assert_eq!(k.head(), h);
+}
 #[test]
 #[ignore = "A2: C-18 diffusion 回写内容层未实现"]
 fn c18_diffusion_writeback_content_only() {

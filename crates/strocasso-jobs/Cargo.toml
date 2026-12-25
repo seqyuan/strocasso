@@ -1,0 +1,17 @@
+[package]
+name = "strocasso-jobs"
+description = "Job manager (idempotent, async) + event bus; mutation-job validation hook for A2 (C-05)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+
+[lints]
+workspace = true

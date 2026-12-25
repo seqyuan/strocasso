@@ -1,0 +1,301 @@
+//! # strocasso-rest
+//!
+//! REST/WS 给 UI（v0.6 §5.3）：与 MCP 同一内核，权威在 Kernel。
+//! 手势：begin → preview（非权威，WS 广播）→ end（单 commit，C-16）。
+//! 长任务：JobManager + /events WS 订阅。最小画布：人机同编参考实现。
+
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, State,
+    },
+    response::{Html, IntoResponse},
+    routing::{get, post},
+    Json, Router,
+};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use strocasso_gate::{Gate, LocalGateStub};
+use strocasso_jobs::JobManager;
+use strocasso_kernel::{Kernel, Op};
+use strocasso_render::HeadlessRenderer;
+use strocasso_types::{ElementId, Event, JobKind, Lod, Rect, RenderMode};
+use tokio::sync::Mutex;
+
+#[derive(Clone)]
+pub struct RestState {
+    pub kernel: Arc<Mutex<Kernel>>,
+    pub gate: Arc<LocalGateStub>,
+    pub jobs: JobManager,
+    pub store: PathBuf,
+    pub renderer: Arc<HeadlessRenderer>,
+}
+
+async fn persist(state: &RestState) {
+    let k = state.kernel.lock().await;
+    k.save(&state.store).ok();
+    std::fs::create_dir_all(&state.store).ok();
+    std::fs::write(
+        state.store.join("gate.json"),
+        serde_json::to_vec_pretty(&state.gate.snapshot()).unwrap(),
+    )
+    .ok();
+}
+
+pub fn router(state: RestState) -> Router {
+    Router::new()
+        .route("/", get(canvas_page))
+        .route("/apply_ops", post(apply_ops))
+        .route("/describe", get(describe))
+        .route("/scene_info", get(scene_info))
+        .route("/gate/requests", get(gate_requests))
+        .route("/gate/approve", post(gate_approve))
+        .route("/gestures/begin", post(gesture_begin))
+        .route("/gestures/preview", post(gesture_preview))
+        .route("/gestures/end", post(gesture_end))
+        .route("/gestures/cancel", post(gesture_cancel))
+        .route("/render", post(render_job))
+        .route("/jobs/{id}", get(job_status))
+        .route("/events", get(ws_events))
+        .with_state(state)
+}
+
+pub async fn serve(
+    state: RestState,
+    addr: std::net::SocketAddr,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, router(state)).await?;
+    Ok(())
+}
+
+async fn canvas_page() -> Html<&'static str> {
+    Html(include_str!("canvas.html"))
+}
+
+#[derive(Deserialize)]
+struct ApplyBody {
+    actor: String,
+    #[serde(default)]
+    intent: String,
+    ops: Vec<Value>,
+    #[serde(default)]
+    base_commit: Option<String>,
+}
+
+async fn apply_ops(State(s): State<RestState>, Json(b): Json<ApplyBody>) -> impl IntoResponse {
+    let parsed: Result<Vec<Op>, _> = serde_json::from_value(Value::Array(b.ops));
+    let ops = match parsed {
+        Ok(o) => o,
+        Err(e) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!({"error": e.to_string()})),
+            )
+        }
+    };
+    let mut k = s.kernel.lock().await;
+    let base = b.base_commit.map(strocasso_types::CommitId::from);
+    match k.apply_ops(&b.actor, &b.intent, ops, base, None) {
+        Ok(r) => {
+            drop(k);
+            persist(&s).await;
+            (
+                axum::http::StatusCode::OK,
+                Json(serde_json::to_value(r).unwrap()),
+            )
+        }
+        Err(e) => (axum::http::StatusCode::CONFLICT, Json(e.to_json())),
+    }
+}
+
+async fn describe(
+    State(s): State<RestState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+) -> impl IntoResponse {
+    let lod = match q.get("lod").map(String::as_str).unwrap_or("full") {
+        "relations" => Lod::Relations,
+        "regions" => Lod::Regions,
+        _ => Lod::Full,
+    };
+    let mut k = s.kernel.lock().await;
+    Json(serde_json::to_value(k.describe(lod, false)).unwrap())
+}
+
+async fn scene_info(State(s): State<RestState>) -> impl IntoResponse {
+    let k = s.kernel.lock().await;
+    Json(k.scene_info())
+}
+
+async fn gate_requests(State(s): State<RestState>) -> impl IntoResponse {
+    Json(serde_json::to_value(s.gate.requests()).unwrap())
+}
+
+#[derive(Deserialize)]
+struct ApproveBody {
+    request: String,
+    #[serde(default = "default_approver")]
+    by: String,
+}
+fn default_approver() -> String {
+    "canvas_user".into()
+}
+
+async fn gate_approve(State(s): State<RestState>, Json(b): Json<ApproveBody>) -> impl IntoResponse {
+    let rid = strocasso_types::RequestId::from(b.request);
+    match s.gate.approve(&rid, &b.by) {
+        Ok(token) => {
+            persist(&s).await;
+            Json(json!({"token": token}))
+        }
+        Err(e) => Json(json!({"error": e.to_string()})),
+    }
+}
+
+#[derive(Deserialize)]
+struct BeginBody {
+    actor: String,
+    element: String,
+}
+
+async fn gesture_begin(State(s): State<RestState>, Json(b): Json<BeginBody>) -> impl IntoResponse {
+    let mut k = s.kernel.lock().await;
+    match k.begin_gesture(&b.actor, &ElementId::from(b.element)) {
+        Ok(gid) => Json(json!({"gesture_id": gid})),
+        Err(e) => Json(e.to_json()),
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    gesture_id: String,
+    dx: f64,
+    dy: f64,
+}
+
+async fn gesture_preview(
+    State(s): State<RestState>,
+    Json(b): Json<PreviewBody>,
+) -> impl IntoResponse {
+    let mut k = s.kernel.lock().await;
+    match k.gesture_preview(&b.gesture_id, b.dx, b.dy) {
+        Ok(r) => Json(json!({"preview": r})),
+        Err(e) => Json(e.to_json()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GidBody {
+    gesture_id: String,
+}
+
+async fn gesture_end(State(s): State<RestState>, Json(b): Json<GidBody>) -> impl IntoResponse {
+    let mut k = s.kernel.lock().await;
+    let r = k.end_gesture(&b.gesture_id);
+    drop(k);
+    persist(&s).await;
+    match r {
+        Ok(t) => Json(serde_json::to_value(t).unwrap()),
+        Err(e) => Json(e.to_json()),
+    }
+}
+
+async fn gesture_cancel(State(s): State<RestState>, Json(b): Json<GidBody>) -> impl IntoResponse {
+    let mut k = s.kernel.lock().await;
+    k.cancel_gesture(&b.gesture_id);
+    Json(json!({"cancelled": b.gesture_id}))
+}
+
+#[derive(Deserialize)]
+struct RenderBody {
+    #[serde(default = "default_mode")]
+    mode: String,
+}
+fn default_mode() -> String {
+    "formal".into()
+}
+
+async fn render_job(State(s): State<RestState>, Json(b): Json<RenderBody>) -> impl IntoResponse {
+    let (scene, values) = {
+        let mut k = s.kernel.lock().await;
+        let d = k.describe(Lod::Full, false);
+        let values: std::collections::BTreeMap<ElementId, Rect> = d
+            .elements
+            .iter()
+            .map(|e| {
+                let [x, y, w, h] = e.bbox_px;
+                (e.id.clone(), Rect { x, y, w, h })
+            })
+            .collect();
+        (k.scene().clone(), values)
+    };
+    let renderer = s.renderer.clone();
+    let mode = match b.mode.as_str() {
+        "draft" => RenderMode::Draft,
+        "line_only" => RenderMode::LineOnly,
+        _ => RenderMode::Formal,
+    };
+    let id = s
+        .jobs
+        .spawn(JobKind::Render, None, async move {
+            let bytes = renderer
+                .render_png(&scene, &values, mode)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"png_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+        })
+        .await;
+    Json(json!({"job_id": id}))
+}
+
+async fn job_status(State(s): State<RestState>, Path(id): Path<String>) -> impl IntoResponse {
+    let jid = strocasso_types::JobId::from(id);
+    match s.jobs.status(&jid).await {
+        Some(job) => {
+            let result = s.jobs.result(&jid).await;
+            Json(json!({"job": job, "result": result}))
+        }
+        None => Json(json!({"error": "unknown job"})),
+    }
+}
+
+async fn ws_events(State(s): State<RestState>, ws: WebSocketUpgrade) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| ws_forward(socket, s))
+}
+
+async fn ws_forward(mut socket: WebSocket, s: RestState) {
+    let mut rx = s.jobs.events.subscribe();
+    // kernel 事件桥：kernel 的 EventSink 就是 jobs.events（装配时注入）。
+    loop {
+        tokio::select! {
+            ev = rx.recv() => {
+                match ev {
+                    Ok(e) => {
+                        let txt = serde_json::to_string(&e).unwrap();
+                        if socket.send(Message::text(txt)).await.is_err() { break; }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// 装配：kernel 事件注入 jobs 总线（进程可合，边界不可合）。
+pub fn wire_events(kernel: Kernel, jobs: &JobManager) -> Kernel {
+    kernel.with_events(Arc::new(jobs.events.clone()))
+}
+
+#[allow(unused)]
+fn _event_type_check(e: Event) -> Event {
+    e
+}

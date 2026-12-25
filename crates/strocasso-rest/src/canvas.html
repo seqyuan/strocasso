@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Strocasso Canvas（形态 A 参考画布）</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; background: #f5f5f5; }
+  #wrap { display: flex; gap: 16px; }
+  canvas { background: #fff; border: 1px solid #ccc; cursor: crosshair; }
+  #side { width: 280px; font-size: 13px; }
+  #log { background: #111; color: #9f9; padding: 8px; height: 200px; overflow-y: auto; font-family: monospace; font-size: 11px; }
+  button { margin: 2px; }
+  .req { border: 1px solid #ccc; padding: 4px; margin: 4px 0; background: #fff; }
+</style>
+</head>
+<body>
+<h3>Strocasso Canvas — 人机同编（拖拽 = 一次手势 = 一个 commit）</h3>
+<div id="wrap">
+  <canvas id="cv" width="1200" height="800" style="width:720px;height:480px"></canvas>
+  <div id="side">
+    <button onclick="refresh()">刷新</button>
+    <button onclick="loadReqs()">闸门请求</button>
+    <div id="reqs"></div>
+    <h4>事件流（WS）</h4>
+    <div id="log"></div>
+  </div>
+</div>
+<script>
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const SCALE = 720 / 1200;
+let elements = [], drag = null, ghosts = {};
+
+function log(m) {
+  const d = document.getElementById('log');
+  d.textContent += m + '\n'; d.scrollTop = d.scrollHeight;
+}
+async function refresh() {
+  const d = await (await fetch('/describe?lod=full')).json();
+  elements = d.elements.filter(e => e.visibility === 'visible');
+  draw();
+}
+function draw() {
+  ctx.clearRect(0, 0, 1200, 800);
+  for (const e of elements) {
+    const [x, y, w, h] = e.bbox_px;
+    ctx.fillStyle = '#e8e8e8'; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#444'; ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = '#222'; ctx.font = '14px sans-serif';
+    ctx.fillText(e.id + ' (' + e.role + ')', x + 4, y + 16);
+  }
+  for (const g of Object.values(ghosts)) {
+    ctx.strokeStyle = '#e67e22'; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(g.rect.x, g.rect.y, g.rect.w, g.rect.h);
+    ctx.setLineDash([]);
+  }
+}
+function hit(mx, my) {
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const [x, y, w, h] = elements[i].bbox_px;
+    if (mx >= x && mx <= x + w && my >= y && my <= y + h) return elements[i];
+  }
+  return null;
+}
+function pos(ev) {
+  const r = cv.getBoundingClientRect();
+  return [(ev.clientX - r.left) / SCALE, (ev.clientY - r.top) / SCALE];
+}
+cv.addEventListener('mousedown', async ev => {
+  const [mx, my] = pos(ev);
+  const el = hit(mx, my);
+  if (!el) return;
+  const r = await (await fetch('/gestures/begin', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({actor: 'canvas_user', element: el.id})})).json();
+  if (!r.gesture_id) { log('begin 失败: ' + JSON.stringify(r)); return; }
+  drag = {gid: r.gesture_id, el, sx: mx, sy: my, last: 0};
+});
+cv.addEventListener('mousemove', async ev => {
+  if (!drag) return;
+  const now = Date.now();
+  if (now - drag.last < 40) return; // 节流：预览非权威
+  drag.last = now;
+  const [mx, my] = pos(ev);
+  const dx = mx - drag.sx, dy = my - drag.sy;
+  const [x, y, w, h] = drag.el.bbox_px;
+  ghosts[drag.gid] = {rect: {x: x + dx, y: y + dy, w, h}};
+  draw();
+  await fetch('/gestures/preview', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({gesture_id: drag.gid, dx, dy})});
+});
+cv.addEventListener('mouseup', async ev => {
+  if (!drag) return;
+  const d = drag; drag = null; delete ghosts[d.gid];
+  const r = await (await fetch('/gestures/end', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({gesture_id: d.gid})})).json();
+  if (r.error) { log('end 拒绝（可能 stale）: ' + JSON.stringify(r)); }
+  else log('commit ' + r.result_commit + '（一次手势一个 commit）');
+  refresh();
+});
+async function loadReqs() {
+  const rs = await (await fetch('/gate/requests')).json();
+  const div = document.getElementById('reqs');
+  div.innerHTML = '';
+  for (const q of rs.filter(x => x.state === 'pending')) {
+    const el = document.createElement('div');
+    el.className = 'req';
+    el.innerHTML = `${q.op} → ${JSON.stringify(q.target)} <button>批准</button>`;
+    el.querySelector('button').onclick = async () => {
+      const t = await (await fetch('/gate/approve', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({request: q.request_id, by: 'canvas_user'})})).json();
+      log('token: ' + JSON.stringify(t)); loadReqs();
+    };
+    div.appendChild(el);
+  }
+}
+const ws = new WebSocket(`ws://${location.host}/events`);
+ws.onmessage = m => {
+  const e = JSON.parse(m.data);
+  log('WS ' + m.data.slice(0, 120));
+  if (e.event === 'committed') refresh();
+  if (e.event === 'gesture_preview') { ghosts[e.gesture_id] = {rect: e.rect}; draw(); }
+  if (e.event === 'gesture_ended') { delete ghosts[e.gesture_id]; draw(); }
+};
+refresh();
+</script>
+</body>
+</html>

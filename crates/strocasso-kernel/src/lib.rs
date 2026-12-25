@@ -28,6 +28,7 @@ use strocasso_fonts::FontMetrics;
 use strocasso_gate::{Gate, GateOutcome};
 use strocasso_solver::{LayoutSolver, Rect, SolveError, SolveOutcome};
 use strocasso_types::*;
+use strocasso_types::{Event, EventSink, NoopSink};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TxResult {
@@ -81,6 +82,18 @@ pub struct Kernel {
     tx_counter: u64,
     index: Option<index::SpatialIndex>,
     expansions: BTreeMap<ElementId, chart::ExpansionRec>,
+    events: Arc<dyn EventSink>,
+    gestures: BTreeMap<String, GestureSession>,
+    gesture_counter: u64,
+}
+
+/// C-16：手势会话。预览非权威；end 时单个 commit。
+struct GestureSession {
+    actor: String,
+    element: ElementId,
+    base_commit: CommitId,
+    start: Rect,
+    preview: Rect,
 }
 
 impl Kernel {
@@ -106,6 +119,9 @@ impl Kernel {
             tx_counter: 0,
             index: None,
             expansions: BTreeMap::new(),
+            events: Arc::new(NoopSink),
+            gestures: BTreeMap::new(),
+            gesture_counter: 0,
         };
         k.scene.head = Some(head);
         k
@@ -113,6 +129,11 @@ impl Kernel {
 
     pub fn with_render(mut self, render: Arc<dyn RenderBackend>) -> Self {
         self.render = Some(render);
+        self
+    }
+
+    pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
+        self.events = events;
         self
     }
 
@@ -319,7 +340,101 @@ impl Kernel {
         if let Some(k) = idem {
             self.dedup.insert(k, result.clone());
         }
+        self.events.emit(Event::Committed {
+            commit: result.result_commit.clone().unwrap(),
+            diff: result.diff.clone(),
+        });
         Ok(result)
+    }
+
+    /// C-16：开始手势（记录基准 commit 与起始矩形）。
+    pub fn begin_gesture(
+        &mut self,
+        actor: &str,
+        element: &ElementId,
+    ) -> Result<String, KernelError> {
+        let d = self.describe(Lod::Full, false);
+        let rect = d
+            .elements
+            .iter()
+            .find(|e| &e.id == element)
+            .map(|e| {
+                let [x, y, w, h] = e.bbox_px;
+                Rect { x, y, w, h }
+            })
+            .ok_or_else(|| KernelError::UnknownElement(element.to_string()))?;
+        self.gesture_counter += 1;
+        let gid = format!("g_{:04}", self.gesture_counter);
+        self.gestures.insert(
+            gid.clone(),
+            GestureSession {
+                actor: actor.to_owned(),
+                element: element.clone(),
+                base_commit: self.head(),
+                start: rect,
+                preview: rect,
+            },
+        );
+        Ok(gid)
+    }
+
+    /// C-16：预览（相对起始的累计位移）。非权威：不提交、不移动 head。
+    pub fn gesture_preview(&mut self, gid: &str, dx: f64, dy: f64) -> Result<Rect, KernelError> {
+        let canvas = self.scene.canvas.clone();
+        let sess = self
+            .gestures
+            .get_mut(gid)
+            .ok_or_else(|| KernelError::Unsupported(format!("unknown gesture {gid}")))?;
+        sess.preview = Rect {
+            x: sess.start.x + dx,
+            y: sess.start.y + dy,
+            w: sess.start.w,
+            h: sess.start.h,
+        };
+        let ev = Event::GesturePreview {
+            gesture_id: gid.to_owned(),
+            element_id: sess.element.clone(),
+            rect: sess.preview,
+        };
+        let sink = self.events.clone();
+        sink.emit(ev);
+        let _ = canvas;
+        Ok(sess.preview)
+    }
+
+    /// C-16：结束手势 → 单个 commit（乐观并发：base 过期则 StaleBase）。
+    pub fn end_gesture(&mut self, gid: &str) -> Result<TxResult, KernelError> {
+        let sess = self
+            .gestures
+            .remove(gid)
+            .ok_or_else(|| KernelError::Unsupported(format!("unknown gesture {gid}")))?;
+        let dx = sess.preview.x - sess.start.x;
+        let dy = sess.preview.y - sess.start.y;
+        let r = self.apply_ops(
+            &sess.actor,
+            "gesture",
+            vec![Op::Move {
+                id: sess.element.0.clone(),
+                dx: Some(dx),
+                dy: Some(dy),
+            }],
+            Some(sess.base_commit.clone()),
+            None,
+        );
+        self.events.emit(Event::GestureEnded {
+            gesture_id: gid.to_owned(),
+            commit: r.as_ref().ok().and_then(|t| t.result_commit.clone()),
+        });
+        r
+    }
+
+    pub fn cancel_gesture(&mut self, gid: &str) {
+        if self.gestures.remove(gid).is_some() {
+            self.events.emit(Event::GestureEnded {
+                gesture_id: gid.to_owned(),
+                commit: None,
+            });
+        }
     }
 
     /// C-03：describe 由 Kernel 直接服务；默认不触发 Render；结构查询永不阻塞。
@@ -656,6 +771,9 @@ impl Kernel {
             tx_counter: p.tx_counter,
             index: None,
             expansions: p.expansions,
+            events: Arc::new(NoopSink),
+            gestures: BTreeMap::new(),
+            gesture_counter: 0,
         };
         // 跨进程稳定性：以持久化的上次解为 stay 基准重建。
         k.last_outcome = k

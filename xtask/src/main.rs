@@ -114,6 +114,27 @@ fn dep_check() {
                 }
             }
         }
+        if pkg == "strocasso-kernel" {
+            let allowed = [
+                "strocasso-types",
+                "strocasso-solver",
+                "strocasso-fonts",
+                "strocasso-evidence",
+                "strocasso-gate",
+            ];
+            for d in deps {
+                if !allowed.contains(&d.as_str()) {
+                    violations.push(format!("{pkg} -> {d} (kernel allowlist)"));
+                }
+            }
+        }
+        if pkg == "strocasso-jobs" {
+            for d in deps {
+                if d != "strocasso-types" && d != "strocasso-kernel" {
+                    violations.push(format!("{pkg} -> {d} (jobs only types/kernel allowed)"));
+                }
+            }
+        }
     }
 
     if violations.is_empty() {

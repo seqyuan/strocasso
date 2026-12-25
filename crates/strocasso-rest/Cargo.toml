@@ -1,0 +1,31 @@
+[package]
+name = "strocasso-rest"
+description = "REST/WS interface for UI (same kernel as MCP; not the only interface). Gestures, jobs, events, minimal canvas."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+strocasso-kernel = { path = "../strocasso-kernel" }
+strocasso-jobs = { path = "../strocasso-jobs" }
+strocasso-gate = { path = "../strocasso-gate" }
+strocasso-fonts = { path = "../strocasso-fonts" }
+strocasso-evidence = { path = "../strocasso-evidence" }
+strocasso-render = { path = "../strocasso-render" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+futures-util = "0.3"
+tempfile = "3"
+
+[lints]
+workspace = true

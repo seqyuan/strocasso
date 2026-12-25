@@ -14,6 +14,7 @@ mod backend;
 mod canonical;
 mod content;
 mod description;
+mod events;
 mod evidence;
 mod gate;
 mod ids;
@@ -22,6 +23,7 @@ mod source;
 mod version;
 
 pub use backend::{Attr, Rect, RenderBackend};
+pub use events::{Event, EventSink, NoopSink};
 
 pub use canonical::{
     canonical_bytes, content_key, parse_canonical, write_canonical, CANONICAL_VERSION,
