@@ -1,0 +1,49 @@
+# strocasso CLI
+
+形态 A 组合根（ADR-0003）。状态目录默认 `.strocasso`（`state.json` + `gate.json`，原子写）。
+
+```bash
+source ../bin/env.sh          # 工具链（大盘安装，避开 home 配额）
+cargo build -p strocasso-cli  # → target/debug/strocasso
+```
+
+## 命令
+
+| 命令 | 说明 |
+|---|---|
+| `strocasso [--store DIR] init [--id s_001]` | 初始化空场景（画布 1200×800） |
+| `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent]` | 批量事务；ops 为 JSON 数组文件；成功打印 TxResult，失败打印结构化错误（exit 1） |
+| `strocasso describe [--lod relations\|regions\|full] [--include-computed]` | 结构化描述（Kernel 单源，C-03） |
+| `strocasso render [--mode formal\|draft\|line_only\|underdrawing\|debug] --out FILE.png` | headless 渲染 |
+| `strocasso info` | head/branch/mode/layers/economy/dod |
+| `strocasso gate requests` | 待审批请求 |
+| `strocasso gate approve --request REQ_ID` | 人工签发 token（打印 JSON；**走 env/stdin 传递，不落 argv**，C-08） |
+| `strocasso serve` | MCP stdio 服务（agent 接入） |
+| `strocasso serve-http [--port 8080]` | REST/WS + 画布（`http://127.0.0.1:8080/`） |
+
+## 示例
+
+```bash
+S=.strocasso
+strocasso --store $S init
+echo '[{"op":"add_element","id":"el_main","role":"main_plot","type":"shape",
+        "size":{"w":"70%canvas.w","h":"70%canvas.h"},"at":{"x":180,"y":120}},
+       {"op":"anchor","id":"el_main"}]' > main.json
+strocasso --store $S apply --ops main.json --actor llm_actor
+strocasso --store $S describe --lod relations
+strocasso --store $S render --mode formal --out out.png
+```
+
+## 退出码与错误
+
+- 0：成功（stdout 为 JSON）。
+- 1：拒绝/错误（stdout 为结构化 JSON：`error` + `repair_options` / `gate_required` + `request_id` / `base_commit_stale` + `changes_since_base`）。
+
+## 闸门流（C-08）
+
+```bash
+strocasso apply --ops hard_delete.json        # → gate_required + request_id
+strocasso gate approve --request req_0001     # 人工 → {"token":"tk_000002"}
+export GATE_TOKEN=tk_000002                   # env 传递
+# ops 内 gate_token 字段从 env 注入（调用方责任）；token 单次使用
+```

@@ -1,0 +1,105 @@
+# Strocasso MCP 工具面（6 端点）
+# 权威状态在 Kernel；MCP 是 agent 接口，不是唯一接口（REST/WS 给 UI，CLI 给 CI）。
+# 错误为结构化 JSON 字符串（含 repair_options，C-14）。
+# 长任务 A0/A1b 同步或 job_id；变更型 job 经 REST /mutations（A2）。
+
+transport: stdio
+server: strocasso serve --store <dir>
+
+tools:
+  - name: apply_ops
+    description: >
+      Atomic batch transaction. Returns tx result (diff + solver_facts + warnings + hints)
+      or structured rejection with repair_options. retry-on-stale (not rebase).
+    inputSchema:
+      type: object
+      required: [actor, ops]
+      properties:
+        actor: { type: string }
+        intent: { type: string, default: "" }
+        ops:
+          type: array
+          items: { $ref: "#/$defs/Op" }
+        base_commit: { type: string, description: "乐观并发基准；过期 → base_commit_stale + changes_since_base" }
+        idempotent:
+          type: boolean
+          default: false
+          description: "构造幂等键 (actor, scene, ops_hash)；同键同 ops 返原结果 + current_head（C-06）"
+
+  - name: query
+    description: Structural queries never block on render/evidence (C-03).
+    inputSchema:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [describe, what_is_at, explain_constraint, list_unresolved, resolve,
+                 diff_commits, scene_info, elements_in_region, children_of,
+                 render, critique, propose_strokes, job]
+        params:
+          type: object
+          description: >
+            oneOf by kind —
+            describe: {lod: relations|regions|full, include_computed: bool, region: [x,y,w,h] norm};
+            what_is_at: {x_norm, y_norm};
+            explain_constraint: {id};
+            resolve: {text};
+            diff_commits: {a, b};
+            elements_in_region: {region: [x,y,w,h]};
+            children_of: {id};
+            render/critique/propose_strokes/job: not_available_in_A0（结构化提示）
+
+  - name: branch_op
+    description: "branch / rollback / adopt (gated) / diff"
+    inputSchema:
+      type: object
+      required: [op]
+      properties:
+        op:
+          type: object
+          description: '{branch_op: branch|rollback|adopt|diff, name?, from?, commit?, branch?, gate_token?, a?, b?}'
+
+  - name: freeze
+    description: >
+      Freeze targets. Perceptual freeze requires measured/judged evidence report_id
+      or explicit override_reason (audited). declared-only cannot freeze (C-12).
+    inputSchema:
+      type: object
+      required: [actor, targets, reason]
+      properties:
+        actor: { type: string }
+        targets: { type: array, items: { type: string } }
+        reason: { type: string }
+        evidence: { type: string, description: "CriticReport report_id；内容键须匹配当前内容（C-04）" }
+        override_reason: { type: string }
+
+  - name: export
+    description: "Gated (C-08): agent cannot self-sign. A0 format: scene_json."
+    inputSchema:
+      type: object
+      required: [actor, format]
+      properties:
+        actor: { type: string }
+        format: { type: string, enum: [scene_json] }
+        gate_token: { type: string, description: "人工审批签发；走 env/stdin，不落 argv" }
+
+  - name: scene_info
+    description: head / branch / mode / layers / economy / dod / branches
+    inputSchema: { type: object, properties: {} }
+
+$defs:
+  Op:
+    type: object
+    required: [op]
+    properties:
+      op:
+        type: string
+        enum: [add_element, remove_element, set_constraint, remove_constraint, anchor,
+               resize, move, set_style, set_semantic_role, placeholder, set_mode,
+               freeze, set_stroke_geometry, set_payload, ungroup, group]
+    description: >
+      op 联合（serde tag="op"）。add_element: {id?, role, type?, parent?, layer?, size?, at?,
+      text?, fit_content?, style?, payload?}; set_constraint: {id?, subject, type, object?,
+      params?, priority?}; move: {id, dx?, dy?}; resize: {id, w?, h?}; ...
+      绝对坐标（at/absolute）为中性逃生舱，标记 absolute_override。

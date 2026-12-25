@@ -2,46 +2,58 @@
 
 面向 LLM/agent 的可操控构图系统：**带语义的约束事务状态机；渲染是查询函数，感知是证据函数。**
 
-- 设计文档：[`docs/design-v0.6.md`](docs/design-v0.6.md)
-- 契约不变量（最高验收依据）：[`contracts.md`](contracts.md)
-- 仓库工程设计：[`docs/repo-engineering.md`](docs/repo-engineering.md)
-- 开放问题与最小默认：[`open_questions.md`](open_questions.md)
+> **核心假设已实证**（A0.5）：盲 actor 仅凭结构化描述修复布局错误成功率 **96.7%**，零误判，描述信息增益 **+21.1pp**；比直写 SVG 基线高 30pp。视觉通道仅 +3.3pp——actor 可以盲，系统不盲。
+
+## 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [`contracts.md`](contracts.md) | **最高验收依据**：C-01…C-18 契约不变量 + 测试索引（全部绿） |
+| [`docs/design-v0.7.md`](docs/design-v0.7.md) | 收敛稿：依赖图、验收矩阵、A0.5 最小内核范围、实现状态 |
+| [`docs/design-v0.6.1.md`](docs/design-v0.6.1.md) | 设计理据与架构论述 |
+| [`docs/repo-engineering.md`](docs/repo-engineering.md) | 语言选型（Rust）与仓库工程 |
+| [`eval/results/a0_5_report.md`](eval/results/a0_5_report.md) | 证伪实验最终报告 |
+| [`api/mcp_tools.yaml`](api/mcp_tools.yaml) · [`api/cli.md`](api/cli.md) | 接口参考 |
+| [`deploy/form_a.md`](deploy/form_a.md) | 形态 A 部署 |
+| [`docs/adr/`](docs/adr/) | 决策记录 0001–0005 |
 
 ## 状态
 
-| 里程碑 | 状态 |
-|---|---|
-| v0.6.1 契约一致性修订（文档 + contracts.md + 类型 + schema） | ✅ 完成 |
-| A0 形态 A：solver / fonts / evidence / gate / kernel（10 行为契约绿） | ✅ 完成 |
-| A0 形态 A：render / cli / mcp（A0 冒烟 + MCP 端到端绿） | ✅ 完成 |
-| A0.5 盲回路证伪：T1=96.7% 增益+21.1pp，判定通过 | ✅ 完成 |
-| A1a 内核深化（场景图/索引/寻址/图表展开/LOD，C-11 绿） | ✅ 完成 |
-| A1b 接口按需（jobs/事件总线/REST/WS/手势 C-16/最小画布） | ✅ 完成 |
-| A2（C-05 三分支/C-18 内容层回写/Gate 策略预授权/证据库文件实装） | ✅ 完成 |
-| v0.7 文档收敛（contracts 引用化 + 依赖图 + 验收矩阵） | ⬜ |
-| A1a 内核深化 / A1b 接口按需 | ⬜ |
+v0.6.1 → A0 → A0.5（通过）→ A1a → A1b → A2 → v0.7 **全部完成**。
+**60 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** Track B（Critic/Prior 引擎）待启动，独立预算。
 
 ## 快速开始
 
 ```bash
-# 工具链（安装在大盘，避开 home 配额；见 docs/repo-engineering.md）
-source ../bin/env.sh
+source ../bin/env.sh                      # Rust 工具链（大盘安装）
+cargo test --workspace                    # 契约测试
+cargo build -p strocasso-cli
 
-cargo test --workspace          # 契约测试（类型层绿；行为层 ignored 待实现）
-cargo run -p xtask -- schema-gen   # 从 Rust 类型生成 schemas/（单一事实源）
-cargo run -p xtask -- dep-check    # 依赖铁律检查
+target/debug/strocasso --store .strocasso init
+target/debug/strocasso --store .strocasso serve        # MCP stdio（agent）
+target/debug/strocasso --store .strocasso serve-http   # REST/WS + 画布（人）
 ```
 
-## 架构边界（crate = 契约边界）
+## 架构（crate = 契约边界）
 
 ```text
-types ← solver / fonts / evidence / gate ← kernel ← jobs ← mcp ← cli
-render ← types, fonts（独立；kernel ✗→ render）
-agent 只经 MCP/CLI 契约，与外部 actor 同权
+types ← solver / fonts / evidence / gate ← kernel ← jobs ← mcp / rest ← cli
+render ← types（kernel ✗→ render；RenderBackend trait 在 types）
 ```
 
-形态 A 允许单二进制宿主多组件（进程可合，边界不可合）；拆服务 = 换 trait 实现为 RPC。
+形态 A 单二进制宿主多组件；拆服务 = trait 实现换 RPC，领域代码零改动。
+
+## 仓库布局
+
+```text
+crates/        12 个 crate（types/solver/fonts/evidence/gate/kernel/render/jobs/mcp/rest/cli + xtask）
+schemas/       由 types 经 schemars 生成（CI 校验漂移即红）
+contracts.md   契约不变量
+eval/          A0.5 协议 + harness（零依赖 Python）+ fixtures + 结果
+api/ deploy/   接口与部署参考
+docs/          设计文档 + ADR
+```
 
 ## 许可
 
-MIT OR Apache-2.0（Rust 惯例双许可）。
+MIT OR Apache-2.0。
