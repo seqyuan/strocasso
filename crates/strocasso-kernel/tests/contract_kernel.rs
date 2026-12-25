@@ -881,3 +881,195 @@ fn sample_stroke() -> Stroke {
         provenance: Provenance::default(),
     }
 }
+
+// ===== B0 Critic 栈（ADR-0006）：测量不移动 head / 证据内容键 / freeze 联测 =====
+
+use std::collections::BTreeMap;
+use strocasso_evidence::JoinStatus;
+use strocasso_kernel::ops::target_fingerprint;
+
+/// 测试替身渲染器：光栅 = 场景内容投影哈希（内容敏感、确定性；非真实 PNG）。
+struct MockRender;
+impl RenderBackend for MockRender {
+    fn computed(
+        &self,
+        _: &Scene,
+        _: &BTreeMap<ElementId, Rect>,
+    ) -> Result<Value, String> {
+        Ok(json!({}))
+    }
+    fn raster(
+        &self,
+        scene: &Scene,
+        _: &BTreeMap<ElementId, Rect>,
+        _: RenderMode,
+    ) -> Result<Vec<u8>, String> {
+        Ok(content_key(&scene.content_value())
+            .unwrap()
+            .to_hex()
+            .into_bytes())
+    }
+}
+
+fn critique_kernel() -> (Kernel, Arc<InMemoryEvidence>) {
+    let ev = Arc::new(InMemoryEvidence::new());
+    let mut scene = dag_empty_scene();
+    let mut st = sample_stroke();
+    st.semantic_candidates.push(SemanticCandidate {
+        role: "arm_contour".into(),
+        plausibility: 0.38,
+    });
+    scene.strokes.insert(StrokeId::from("st_012"), st);
+    let k = Kernel::new(
+        scene,
+        Arc::new(StubMetrics),
+        ev.clone(),
+        Arc::new(LocalGateStub::new()),
+    )
+    .with_render(Arc::new(MockRender))
+    .with_critic(Arc::new(StubCritic));
+    (k, ev)
+}
+
+/// C-07（B0 扩展）：critique 全路径不产生 commit、不移动 head、不失效并发 base。
+#[test]
+fn c07_critique_does_not_move_head() {
+    let (mut k, ev) = critique_kernel();
+    let head = k.head();
+    let report = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap();
+    assert_eq!(k.head(), head, "C-07：critique 不移动 head");
+    assert_eq!(report.commit, head, "report 只引用 head，不产生新 commit");
+    assert!(!report.caveats.is_empty(), "B0 验收：报告带 caveats");
+    assert!(report.derived.get("ambiguity_entropy").and_then(Value::as_f64).is_some());
+    assert!(report.derived.get("recognizability").and_then(Value::as_f64).is_some());
+    // 并发 base 仍有效。
+    k.apply_ops(
+        "llm_actor",
+        "后续编辑",
+        vec![op(json!({"op": "add_element", "id": "el_b", "role": "box", "at": {"x": 1, "y": 1}}))],
+        Some(head),
+        None,
+    )
+    .unwrap();
+    // 证据按当前指纹 join 匹配。
+    let fp = target_fingerprint(k.scene(), "st_012").unwrap();
+    assert_eq!(ev.join("st_012", &fp).status, JoinStatus::Matched);
+}
+
+/// C-04（B0 扩展）：critique 后内容变更 → 旧证据 stale；freeze 拒绝旧报告。
+#[test]
+fn c04_critique_stale_after_content_change() {
+    let (mut k, ev) = critique_kernel();
+    let report = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap();
+    k.apply_ops(
+        "llm_actor",
+        "改几何",
+        vec![op(json!({"op": "set_stroke_geometry", "id": "st_012",
+                       "control_points": [[0.1, 0.1], [0.9, 0.9]]}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let fp = target_fingerprint(k.scene(), "st_012").unwrap();
+    assert_eq!(ev.join("st_012", &fp).status, JoinStatus::StaleForCurrentContent);
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "冻结",
+            vec![op(json!({"op": "freeze", "targets": ["st_012"], "reason": "旧证据",
+                           "evidence": report.report_id.to_string()}))],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err, KernelError::EvidenceStale { .. }));
+}
+
+/// C-12（B0 联测）：measured critique 报告支撑 freeze（无需 override）。
+#[test]
+fn c12_freeze_with_measured_critique() {
+    let (mut k, _) = critique_kernel();
+    let report = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap();
+    k.apply_ops(
+        "llm_actor",
+        "冻结",
+        vec![op(json!({"op": "freeze", "targets": ["st_012"], "reason": "测量达标",
+                       "evidence": report.report_id.to_string()}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("st_012")].state,
+        StrokeState::Frozen
+    );
+}
+
+/// C-10（B0）：同内容同仪器同 seed → 同报告键（确定性重放）；judged 只取回。
+#[test]
+fn b0_critique_replay_deterministic_and_judged_fetch() {
+    let (mut k, ev) = critique_kernel();
+    let opts = CritiqueOpts { seed: Some(7), ..Default::default() };
+    let r1 = k.request_critique("llm_actor", "st_012", CriticLoop::Inner, opts.clone()).unwrap();
+    let r2 = k.request_critique("llm_actor", "st_012", CriticLoop::Inner, opts).unwrap();
+    assert_eq!(r1.report_id, r2.report_id, "内容寻址：同输入同报告");
+    assert_eq!(r1.content_key, r2.content_key);
+    // 外环 judged：fetch-only + answers 存档。
+    let jopts = CritiqueOpts {
+        questions: vec!["闭合是否完整?".into()],
+        seed: Some(7),
+        roles: None,
+    };
+    let j = k.request_critique("llm_actor", "st_012", CriticLoop::Outer, jopts).unwrap();
+    let (entry, stored) = ev.by_report(&j.report_id).unwrap();
+    assert_eq!(entry.kind, EvidenceKind::Judged);
+    assert_eq!(entry.replay_policy, ReplayPolicy::Fetch, "judged 永不重推导");
+    assert_eq!(stored["answers"], j.answers);
+    assert_eq!(j.answers.as_array().unwrap().len(), 1);
+}
+
+/// B0：describe join measured 双指标 + 来源标签（C-02/C-03）。
+#[test]
+fn b0_describe_joins_measured_metrics() {
+    let (mut k, _) = critique_kernel();
+    k.request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap();
+    let d = k.describe(Lod::Full, false);
+    let sv = d.strokes.iter().find(|s| s.id == StrokeId::from("st_012")).unwrap();
+    assert!(sv.measured_ambiguity.is_some(), "多义熵 join");
+    assert!(sv.measured_recognizability.is_some(), "识别度 join");
+    assert_eq!(sv.evidence_status, EvidenceStatus::Measured);
+    assert!(d.metric_sources.contains_key("st_012.ambiguity_entropy"));
+    assert!(d.metric_sources.contains_key("st_012.recognizability"));
+    assert!(matches!(
+        d.metric_sources["st_012.recognizability"],
+        SourceTag::Measured { .. }
+    ));
+}
+
+/// B0：无 backend 时 critique 结构化报错；结构查询不被阻塞（C-03）。
+#[test]
+fn b0_critique_unavailable_degrades_structurally() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let err = k
+        .request_critique("llm_actor", "el_main", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        KernelError::RenderUnavailable | KernelError::CriticUnavailable
+    ));
+    assert!(!k.describe(Lod::Relations, false).layout_summary.is_empty());
+    // 未知目标 → UnknownElement。
+    let (mut k2, _) = critique_kernel();
+    let err2 = k2
+        .request_critique("llm_actor", "st_nope", CriticLoop::Inner, CritiqueOpts::default())
+        .unwrap_err();
+    assert!(matches!(err2, KernelError::UnknownElement(_)));
+}

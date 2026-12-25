@@ -20,16 +20,16 @@ Stroke/Element 内容类型**不得含** `measured`/`confidence` 字段。测量
 
 ### C-07 测量不移动 head `[G]`
 证据写入不产生内容 commit、不移动 head、不失效并发 base 与渲染缓存。证据写入 API 签名上不返回 CommitId。
-- 测试：`kernel::contract_kernel::c07_evidence_write_does_not_move_head`（绿）
+- 测试：`kernel::contract_kernel::c07_evidence_write_does_not_move_head`（绿）；`kernel::c07_critique_does_not_move_head`（B0 critique 全路径，绿）
 
 ### C-04 证据内容哈希匹配 `[G]`
 证据键 = hash(目标内容 + brush + 渲染上下文 + instrument + seed)。join 按**当前**内容哈希匹配；不匹配标 `stale_for_current_content`。`freeze` 引用 report_id 时校验内容键仍匹配，否则要求重测或显式 override。
 - 类型辅助：`Stroke::content_fingerprint()`、`evidence_key()`。
-- 测试：`c04_stroke_fingerprint_tracks_content`（类型层，绿）；`kernel::c04_freeze_validates_content_key`（绿）
+- 测试：`c04_stroke_fingerprint_tracks_content`（类型层，绿）；`kernel::c04_freeze_validates_content_key`（绿）；`kernel::c04_critique_stale_after_content_change`（B0，绿）
 
 ### C-12 declared-only 不得 freeze `[G]`
 freeze/accept 的感知依据必须是 `measured/judged` 报告或显式 override（入 provenance，可审计）。探索阶段 declared-only 合法。
-- 测试：`kernel::c12_declared_only_cannot_freeze`（绿）
+- 测试：`kernel::c12_declared_only_cannot_freeze`（绿）；`kernel::c12_freeze_with_measured_critique`（B0 measured 证据支撑 freeze，绿）
 
 ### C-18 diffusion 回写只提交内容层 `[G]`
 diffusion 回写提交：`source="diffusion"`、`artifact_ref`、`provenance`、`affected_regions`。`measured/confidence` 入证据库，不入内容。
@@ -142,15 +142,15 @@ types  ✗→ 任何内部 crate
 | C-01 | c01_no_measured_in_content_schemas | — | v0.6.1 |
 | C-02 | c02_source_tag_roundtrip | — | v0.6.1 |
 | C-03 | kernel::c03_describe_degrades_without_render | — | A0 ✅ |
-| C-04 | c04_stroke_fingerprint_tracks_content / kernel::c04_freeze_validates_content_key | — | A0 ✅ |
+| C-04 | c04_stroke_fingerprint_tracks_content / kernel::c04_freeze_validates_content_key / kernel::c04_critique_stale_after_content_change | — | A0/B0 ✅ |
 | C-05 | kernel::c05_mutation_job_three_branches / jobs::mutation_smoke | — | A2 ✅ |
 | C-06 | c06_idempotency_key_binding / kernel::c06_idempotent_retry_semantics | — | A0 ✅ |
-| C-07 | kernel::c07_evidence_write_does_not_move_head | — | A0 ✅ |
+| C-07 | kernel::c07_evidence_write_does_not_move_head / kernel::c07_critique_does_not_move_head | — | A0/B0 ✅ |
 | C-08 | c08_approval_state_machine / gate::c08_lifecycle / kernel::c08_gate_lifecycle | — | A0 ✅ |
 | C-09 | 架构约束 | — | 持续 |
-| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay | 跨平台 replay gate | A0 |
+| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay / b0_judged_evidence_fetch_only_integration / kernel::b0_critique_replay_deterministic_and_judged_fetch | 跨平台 replay gate | A0/B0 ✅ |
 | C-11 | kernel::c11_chart_detached_survives_regen / a1a_composite_chart_layout | — | A1a ✅ |
-| C-12 | kernel::c12_declared_only_cannot_freeze | — | A0 ✅ |
+| C-12 | kernel::c12_declared_only_cannot_freeze / kernel::c12_freeze_with_measured_critique | — | A0/B0 ✅ |
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |
 | C-14 | solver::c14_* / kernel::c14_rejection_has_repair_options | — | A0 ✅ |
 | C-15 | kernel::c15_import_sanitize | c15_svg_export_sanitize | A0 ✅/A2 |

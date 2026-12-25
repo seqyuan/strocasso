@@ -180,7 +180,7 @@ pub fn build(
             .map(|st| {
                 let fp = target_fingerprint(scene, &st.id.0).unwrap_or(ContentKey([0u8; 32]));
                 let join = evidence.join(&st.id.0, &fp);
-                let (status, source, ambiguity) = match join.status {
+                let (status, source, ambiguity, recog) = match join.status {
                     JoinStatus::Matched => {
                         let e = join.entry.as_ref().unwrap();
                         let tag = match e.kind {
@@ -191,27 +191,37 @@ pub fn build(
                                 instrument: e.instrument.clone(),
                             },
                         };
-                        let amb = join
-                            .report
-                            .as_ref()
-                            .and_then(|r| r.get("ambiguity_entropy").and_then(Value::as_f64));
+                        // B0：指标在 report.derived（兼容旧顶层格式）。
+                        let metric = |name: &str| {
+                            join.report.as_ref().and_then(|r| {
+                                r.get("derived")
+                                    .and_then(|d| d.get(name))
+                                    .or_else(|| r.get(name))
+                                    .and_then(Value::as_f64)
+                            })
+                        };
+                        let amb = metric("ambiguity_entropy");
+                        let recog = metric("recognizability");
                         metric_sources.insert(format!("{}.ambiguity_entropy", st.id), tag.clone());
+                        if recog.is_some() {
+                            metric_sources.insert(format!("{}.recognizability", st.id), tag.clone());
+                        }
                         let es = if e.kind == EvidenceKind::Judged {
                             EvidenceStatus::Judged
                         } else {
                             EvidenceStatus::Measured
                         };
-                        (es, Some(tag), amb)
+                        (es, Some(tag), amb, recog)
                     }
                     JoinStatus::StaleForCurrentContent => {
                         warnings.push(format!("{} evidence stale_for_current_content", st.id));
-                        (EvidenceStatus::StaleForCurrentContent, None, None)
+                        (EvidenceStatus::StaleForCurrentContent, None, None, None)
                     }
                     JoinStatus::NotMeasured => {
                         if !st.semantic_candidates.is_empty() {
                             warnings.push(format!("{} ambiguity declared-only", st.id));
                         }
-                        (EvidenceStatus::NotMeasured, None, None)
+                        (EvidenceStatus::NotMeasured, None, None, None)
                     }
                 };
                 let closure_gap = computed_values.as_ref().and_then(|v| {
@@ -234,6 +244,7 @@ pub fn build(
                         .map(|c| c.role.clone())
                         .collect(),
                     measured_ambiguity: ambiguity,
+                    measured_recognizability: recog,
                     measurement_source: source,
                     evidence_ref: join.entry.as_ref().map(|e| e.report_ref.clone()),
                     evidence_status: status,

@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CriticRequest",
+  "description": "Critic 请求（跨 sidecar 边界：stdin/stdout JSON）。",
+  "type": "object",
+  "required": [
+    "png_base64",
+    "render_context",
+    "roles",
+    "target"
+  ],
+  "properties": {
+    "png_base64": {
+      "description": "line_only 光栅（PNG base64）。",
+      "type": "string"
+    },
+    "questions": {
+      "description": "外环结构化问卷；内环忽略。",
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "render_context": {
+      "description": "渲染上下文（mode/canvas/versions）——证据键要素（C-04）。"
+    },
+    "roles": {
+      "description": "零样本 role 词表（消歧候选）。",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "seed": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "target": {
+      "type": "string"
+    }
+  }
+}

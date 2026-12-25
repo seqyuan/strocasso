@@ -79,6 +79,7 @@ pub struct Kernel {
     gate: Arc<dyn Gate>,
     fonts: Arc<dyn FontMetrics>,
     render: Option<Arc<dyn RenderBackend>>,
+    critic: Option<Arc<dyn CriticBackend>>,
     last_outcome: Option<SolveOutcome>,
     touched: BTreeSet<ElementId>,
     tx_counter: u64,
@@ -116,6 +117,7 @@ impl Kernel {
             gate,
             fonts,
             render: None,
+            critic: None,
             last_outcome: None,
             touched: BTreeSet::new(),
             tx_counter: 0,
@@ -137,6 +139,180 @@ impl Kernel {
     pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
         self.events = events;
         self
+    }
+
+    /// B0：注入 Critic 仪器（stub 或 sidecar 适配器，组合根装配）。
+    pub fn with_critic(mut self, critic: Arc<dyn CriticBackend>) -> Self {
+        self.critic = Some(critic);
+        self
+    }
+
+    /// B0（ADR-0006）：Critic 测量编排。测量不产生 commit、不移动 head（C-07）；
+    /// 报告内容寻址存档（C-04/C-10）；describe 查询时 join（C-03）。
+    pub fn request_critique(
+        &mut self,
+        _actor: &str,
+        target: &str,
+        loop_kind: CriticLoop,
+        opts: CritiqueOpts,
+    ) -> Result<CriticReport, KernelError> {
+        let fp = ops::target_fingerprint(&self.scene, target)
+            .ok_or_else(|| KernelError::UnknownElement(target.to_owned()))?;
+        // 先 clone Arc 再变更共享状态（借用检查）。
+        let render = self.render.clone().ok_or(KernelError::RenderUnavailable)?;
+        let critic = self.critic.clone().ok_or(KernelError::CriticUnavailable)?;
+        if self.last_outcome.is_none() {
+            let seed = self.seed_values();
+            self.last_outcome = self.solve_scene(&self.scene, &self.anchors, &seed).ok();
+        }
+        let values = self.seed_values();
+        let png = render
+            .raster(&self.scene, &values, RenderMode::LineOnly)
+            .map_err(KernelError::Unsupported)?;
+        let roles = match opts.roles {
+            Some(r) if !r.is_empty() => r,
+            _ => self.default_roles(target),
+        };
+        if roles.is_empty() {
+            return Err(KernelError::Unsupported(
+                "no role vocabulary: pass roles or declare semantic_candidates".into(),
+            ));
+        }
+        let head = self.head();
+        let pinned = self
+            .store
+            .commit(&head)
+            .map(|c| c.pinned_versions.clone())
+            .unwrap_or_default();
+        let render_context = json!({
+            "mode": "line_only",
+            "canvas": [self.scene.canvas.w, self.scene.canvas.h],
+            "geometry": "geometry_v1",
+            "solver_rules": pinned.solver_rules,
+            "font_metrics": pinned.font_metrics,
+        });
+        let req = CriticRequest {
+            target: target.to_owned(),
+            png_base64: encode_png_base64(&png),
+            render_context: render_context.clone(),
+            roles,
+            seed: opts.seed,
+            questions: opts.questions.clone(),
+        };
+        let (kind, method, instrument, answers, derived, confidence, mut caveats, replay) =
+            match loop_kind {
+                CriticLoop::Inner => {
+                    let rec = critic.recognize(&req).map_err(KernelError::Unsupported)?;
+                    let derived = json!({
+                        "recognizability": round6(recognizability(&rec.role_probs)),
+                        "ambiguity_entropy": round6(normalized_entropy(&rec.role_probs)),
+                        "role_probs": rec.role_probs,
+                    });
+                    (
+                        EvidenceKind::Measured,
+                        "recognize",
+                        rec.instrument,
+                        Value::Null,
+                        derived,
+                        None,
+                        rec.caveats,
+                        ReplayPolicy::Recompute,
+                    )
+                }
+                CriticLoop::Outer => {
+                    let j = critic.judge(&req).map_err(KernelError::Unsupported)?;
+                    (
+                        EvidenceKind::Judged,
+                        "judge",
+                        j.instrument,
+                        j.answers,
+                        json!({}),
+                        j.confidence,
+                        j.caveats,
+                        ReplayPolicy::Fetch,
+                    )
+                }
+            };
+        if caveats.is_empty() {
+            caveats.push("instrument caveats unspecified".into());
+        }
+        let content_key = evidence_key(&fp, &render_context, &instrument, opts.seed)
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let report = CriticReport {
+            report_id: ReportId::from(format!("cr_{}", &content_key.to_hex()[..16])),
+            content_key,
+            commit: head.clone(),
+            method: method.to_owned(),
+            instrument: instrument.clone(),
+            seed: opts.seed,
+            questions: opts.questions,
+            answers,
+            derived,
+            confidence,
+            regions: self.target_regions(target, &values),
+            caveats,
+        };
+        let report_value = serde_json::to_value(&report)
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let entry = EvidenceEntry::new(
+            content_key,
+            target,
+            kind,
+            instrument,
+            opts.seed,
+            format!("object://evidence/{}", content_key.to_hex()),
+            head,
+            replay,
+        )
+        .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        // C-07：put 签名不返回 CommitId——测量移动 head 不可表达。
+        self.evidence
+            .put(entry, report_value, &fp)
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        Ok(report)
+    }
+
+    /// 默认 role 词表：stroke 消歧候选 ∪ 场景元素角色（去重有序）。
+    fn default_roles(&self, target: &str) -> Vec<String> {
+        let mut set = BTreeSet::new();
+        if let Some(st) = self.scene.strokes.get(&StrokeId::from(target)) {
+            for c in &st.semantic_candidates {
+                set.insert(c.role.clone());
+            }
+        }
+        for el in self.scene.elements.values() {
+            if !el.semantic_role.is_empty() {
+                set.insert(el.semantic_role.clone());
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    /// 目标定性区域（stroke 控制点 bbox / element 求解矩形）。
+    fn target_regions(&self, target: &str, values: &BTreeMap<ElementId, Rect>) -> Vec<String> {
+        let c = &self.scene.canvas;
+        let rect = if let Some(st) = self.scene.strokes.get(&StrokeId::from(target)) {
+            let pts = &st.geometry.control_points;
+            if pts.is_empty() {
+                None
+            } else {
+                let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+                Some(Rect {
+                    x: min_x * c.w,
+                    y: min_y * c.h,
+                    w: (max_x - min_x) * c.w,
+                    h: (max_y - min_y) * c.h,
+                })
+            }
+        } else {
+            values.get(&ElementId::from(target)).copied()
+        };
+        rect.map(|r| describe::region_qualitative(&r, c))
+            .into_iter()
+            .collect()
     }
 
     pub fn scene(&self) -> &Scene {
@@ -773,6 +949,7 @@ impl Kernel {
             gate,
             fonts,
             render: None,
+            critic: None,
             last_outcome: None,
             touched: p.touched,
             tx_counter: p.tx_counter,
@@ -788,6 +965,11 @@ impl Kernel {
             .ok();
         Ok(k)
     }
+}
+
+/// 定点 6 位小数（与 canonical_v1 对齐，报告跨平台稳定）。
+fn round6(x: f64) -> f64 {
+    (x * 1e6).round() / 1e6
 }
 
 fn map_solve_err(e: SolveError) -> KernelError {

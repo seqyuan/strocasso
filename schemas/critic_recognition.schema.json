@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Recognition",
+  "description": "内环产物：归一化 role 分布（measured）。",
+  "type": "object",
+  "required": [
+    "caveats",
+    "instrument",
+    "role_probs"
+  ],
+  "properties": {
+    "caveats": {
+      "description": "B0 验收：报告必须带 caveats（域差声明等）。",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "instrument": {
+      "description": "仪器版本串（含模型 revision），可重放。",
+      "type": "string"
+    },
+    "raw": {
+      "default": null
+    },
+    "role_probs": {
+      "description": "Σp = 1；覆盖全词表。",
+      "type": "object",
+      "additionalProperties": {
+        "type": "number",
+        "format": "double"
+      }
+    }
+  }
+}

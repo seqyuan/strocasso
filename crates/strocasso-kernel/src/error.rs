@@ -30,6 +30,10 @@ pub enum KernelError {
     DeclaredOnlyFreeze,
     #[error("unknown element: {0}")]
     UnknownElement(String),
+    #[error("critic backend unavailable (B0: wire SidecarCritic or StubCritic)")]
+    CriticUnavailable,
+    #[error("render backend unavailable for raster (critique needs line_only)")]
+    RenderUnavailable,
     #[error("CAS conflict")]
     Cas,
     #[error("unsupported: {0}")]
@@ -79,6 +83,14 @@ impl KernelError {
             Self::DeclaredOnlyFreeze => serde_json::json!({
                 "error": "declared_only_cannot_freeze",
                 "repair_options": ["提供 measured/judged 证据", "override_reason 显式覆盖（审计）"]
+            }),
+            Self::CriticUnavailable => serde_json::json!({
+                "error": "critic_unavailable",
+                "repair_options": ["装配 CriticBackend（sidecar 或 stub）后重试"]
+            }),
+            Self::RenderUnavailable => serde_json::json!({
+                "error": "render_unavailable",
+                "repair_options": ["装配 RenderBackend 后重试；结构查询不受影响（C-03）"]
             }),
             other => serde_json::json!({"error": other.to_string()}),
         }

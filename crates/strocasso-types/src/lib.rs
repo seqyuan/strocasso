@@ -13,6 +13,7 @@
 mod backend;
 mod canonical;
 mod content;
+mod critic;
 mod description;
 mod diffusion;
 mod events;
@@ -30,6 +31,7 @@ pub use canonical::{
     canonical_bytes, content_key, parse_canonical, write_canonical, CANONICAL_VERSION,
 };
 pub use content::*;
+pub use critic::*;
 pub use description::*;
 pub use diffusion::*;
 pub use evidence::*;
@@ -70,6 +72,9 @@ pub fn schema_specs() -> Vec<(&'static str, schemars::schema::RootSchema)> {
             schemars::schema_for!(VisualDescription),
         ),
         ("critic_report", schemars::schema_for!(CriticReport)),
+        ("critic_request", schemars::schema_for!(CriticRequest)),
+        ("critic_recognition", schemars::schema_for!(Recognition)),
+        ("critic_judgement", schemars::schema_for!(Judgement)),
         ("job", schemars::schema_for!(Job)),
         ("evidence_entry", schemars::schema_for!(EvidenceEntry)),
         ("approval_request", schemars::schema_for!(ApprovalRequest)),

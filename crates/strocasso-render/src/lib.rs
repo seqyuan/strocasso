@@ -272,6 +272,16 @@ impl RenderBackend for HeadlessRenderer {
         out.insert("ink_coverage".into(), json!(ink));
         Ok(Value::Object(out))
     }
+
+    /// B0：Critic 光栅通道（line_only 等）——确定性 PNG，只在此显式调用。
+    fn raster(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+        mode: RenderMode,
+    ) -> Result<Vec<u8>, String> {
+        self.render_png(scene, values, mode).map_err(|e| e.to_string())
+    }
 }
 
 fn parse_color(s: &str) -> Color {

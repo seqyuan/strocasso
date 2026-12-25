@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Judgement",
+  "description": "外环产物：结构化问卷回答（judged，重放只取回）。",
+  "type": "object",
+  "required": [
+    "answers",
+    "caveats",
+    "instrument"
+  ],
+  "properties": {
+    "answers": true,
+    "caveats": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    },
+    "instrument": {
+      "type": "string"
+    }
+  }
+}

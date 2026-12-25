@@ -407,6 +407,15 @@
           ],
           "format": "double"
         },
+        "measured_recognizability": {
+          "description": "B0：识别度 = max p(role)（measured join 投影，§8.4）。",
+          "default": null,
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "measurement_source": {
           "anyOf": [
             {

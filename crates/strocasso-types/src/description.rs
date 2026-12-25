@@ -59,6 +59,9 @@ pub struct StrokeView {
     pub declared_candidates: Vec<String>,
     /// 以下测量字段是查询时 join 的投影，不入 scene_hash（C-01/C-07）。
     pub measured_ambiguity: Option<f64>,
+    /// B0：识别度 = max p(role)（measured join 投影，§8.4）。
+    #[serde(default)]
+    pub measured_recognizability: Option<f64>,
     pub measurement_source: Option<SourceTag>,
     pub evidence_ref: Option<String>,
     pub evidence_status: EvidenceStatus,

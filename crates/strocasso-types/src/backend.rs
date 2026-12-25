@@ -1,6 +1,6 @@
 //! 渲染契约（types 层定义，kernel 与 render 共同依赖——避免 render ✗→ kernel 铁律自相矛盾）。
 
-use crate::{ElementId, Scene};
+use crate::{ElementId, RenderMode, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -70,4 +70,15 @@ impl Rect {
 /// Render 只做光栅 + computed 几何量，不产出 VisualDescription（C-17）。
 pub trait RenderBackend: Send + Sync {
     fn computed(&self, scene: &Scene, values: &BTreeMap<ElementId, Rect>) -> Result<Value, String>;
+
+    /// B0：Critic 需要光栅（PNG 字节，line_only 等模式）。默认不支持——
+    /// 结构查询永不依赖此方法（C-03）；仅显式 critique 触发。
+    fn raster(
+        &self,
+        _scene: &Scene,
+        _values: &BTreeMap<ElementId, Rect>,
+        _mode: RenderMode,
+    ) -> Result<Vec<u8>, String> {
+        Err("raster_not_supported".into())
+    }
 }
