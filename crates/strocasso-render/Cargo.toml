@@ -1,0 +1,17 @@
+[package]
+name = "strocasso-render"
+description = "Headless renderer: tiny-skia pure Rust (no GPU/system fonts), computed geometry, content-keyed cache (C-17)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+tiny-skia = "0.11"
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
