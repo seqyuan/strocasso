@@ -8,36 +8,7 @@ use crate::SolveError;
 use std::collections::BTreeMap;
 use strocasso_types::{Canvas, Element, ElementId};
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Attr {
-    X,
-    Y,
-    W,
-    H,
-}
-
-impl Attr {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "x" => Some(Self::X),
-            "y" => Some(Self::Y),
-            "w" => Some(Self::W),
-            "h" => Some(Self::H),
-            _ => None,
-        }
-    }
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::X => "x",
-            Self::Y => "y",
-            Self::W => "w",
-            Self::H => "h",
-        }
-    }
-}
+pub use strocasso_types::Attr;
 
 /// 变量引用：画布尺寸是常量（编译时折叠），元素属性是求解变量。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

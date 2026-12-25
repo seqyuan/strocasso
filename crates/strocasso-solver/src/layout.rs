@@ -27,31 +27,7 @@ pub const SOLVER_RULES: &str = "solver_rules_v1";
 pub const SATISFACTION_EPS: f64 = 1e-6;
 pub const MOVE_EPS: f64 = 1e-9;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    fn get(&self, a: Attr) -> f64 {
-        match a {
-            Attr::X => self.x,
-            Attr::Y => self.y,
-            Attr::W => self.w,
-            Attr::H => self.h,
-        }
-    }
-
-    fn overlaps(&self, other: &Rect) -> bool {
-        self.x < other.x + other.w - SATISFACTION_EPS
-            && other.x < self.x + self.w - SATISFACTION_EPS
-            && self.y < other.y + other.h - SATISFACTION_EPS
-            && other.y < self.y + self.h - SATISFACTION_EPS
-    }
-}
+pub use strocasso_types::Rect;
 
 #[derive(Debug, Clone)]
 pub struct SolveOutcome {

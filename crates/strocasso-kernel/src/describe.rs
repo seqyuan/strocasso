@@ -8,10 +8,8 @@ use strocasso_evidence::{EvidenceStore, JoinStatus};
 use strocasso_solver::{Rect, SolveOutcome};
 use strocasso_types::*;
 
-/// Render 后端 trait（kernel 定义，render crate 实现，cli 装配——kernel ✗→ render）。
-pub trait RenderBackend: Send + Sync {
-    fn computed(&self, scene: &Scene, values: &BTreeMap<ElementId, Rect>) -> Result<Value, String>;
-}
+/// Render 后端 trait 已上移至 types（render ✗→ kernel 铁律）。
+pub use strocasso_types::RenderBackend;
 
 pub fn region_qualitative(rect: &Rect, canvas: &Canvas) -> String {
     let cx = rect.x + rect.w / 2.0;

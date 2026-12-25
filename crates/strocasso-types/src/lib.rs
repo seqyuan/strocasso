@@ -10,6 +10,7 @@
 //!
 //! schemas/ 由本 crate 经 schemars 生成（ADR-0002 单一事实源）。
 
+mod backend;
 mod canonical;
 mod content;
 mod description;
@@ -19,6 +20,8 @@ mod ids;
 mod job;
 mod source;
 mod version;
+
+pub use backend::{Attr, Rect, RenderBackend};
 
 pub use canonical::{
     canonical_bytes, content_key, parse_canonical, write_canonical, CANONICAL_VERSION,

@@ -107,6 +107,13 @@ fn dep_check() {
                 }
             }
         }
+        if pkg == "strocasso-render" {
+            for d in deps {
+                if d != "strocasso-types" && d != "strocasso-fonts" {
+                    violations.push(format!("{pkg} -> {d} (render only types/fonts allowed)"));
+                }
+            }
+        }
     }
 
     if violations.is_empty() {
