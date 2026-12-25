@@ -1,0 +1,668 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Scene",
+  "description": "权威场景状态。内容权威是 commit DAG（C-17）；Scene 是其投影。",
+  "type": "object",
+  "required": [
+    "branch",
+    "canvas",
+    "constraints",
+    "dod",
+    "economy",
+    "elements",
+    "evidence_store",
+    "layers",
+    "mode",
+    "process_archive",
+    "process_visibility",
+    "scene_id",
+    "semantic_index",
+    "spatial_index",
+    "strokes",
+    "themes"
+  ],
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "canvas": {
+      "$ref": "#/definitions/Canvas"
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/Constraint"
+      }
+    },
+    "dod": {
+      "$ref": "#/definitions/Dod"
+    },
+    "economy": {
+      "$ref": "#/definitions/Economy"
+    },
+    "elements": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/Element"
+      }
+    },
+    "evidence_store": {
+      "type": "string"
+    },
+    "head": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mode": {
+      "$ref": "#/definitions/SceneMode"
+    },
+    "process_archive": {
+      "type": "string"
+    },
+    "process_visibility": {
+      "$ref": "#/definitions/ProcessVisibility"
+    },
+    "scene_id": {
+      "type": "string"
+    },
+    "semantic_index": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "spatial_index": {
+      "$ref": "#/definitions/SpatialIndexMeta"
+    },
+    "strokes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/Stroke"
+      }
+    },
+    "themes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/ThemeMeta"
+      }
+    }
+  },
+  "definitions": {
+    "Brush": {
+      "type": "object",
+      "required": [
+        "prior",
+        "seed"
+      ],
+      "properties": {
+        "prior": {
+          "type": "string"
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Canvas": {
+      "type": "object",
+      "required": [
+        "h",
+        "unit",
+        "w"
+      ],
+      "properties": {
+        "h": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "w": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "Closure": {
+      "type": "string",
+      "enum": [
+        "open",
+        "closed"
+      ]
+    },
+    "Constraint": {
+      "type": "object",
+      "required": [
+        "id",
+        "params",
+        "priority",
+        "provenance",
+        "status",
+        "stay",
+        "subject",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "object": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": true,
+        "priority": {
+          "$ref": "#/definitions/Priority"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "status": {
+          "$ref": "#/definitions/ConstraintStatus"
+        },
+        "stay": {
+          "type": "boolean"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    "ConstraintStatus": {
+      "type": "string",
+      "enum": [
+        "satisfied",
+        "violated",
+        "conflicted"
+      ]
+    },
+    "Dod": {
+      "description": "任务级完成定义。",
+      "type": "object",
+      "required": [
+        "evidence_required",
+        "required_constraints"
+      ],
+      "properties": {
+        "evidence_required": {
+          "type": "boolean"
+        },
+        "recognizability_floor": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "required_constraints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Dynamics": {
+      "type": "object",
+      "required": [
+        "breaks",
+        "jitter",
+        "overshoot",
+        "pressure_profile",
+        "retrace",
+        "speed_profile"
+      ],
+      "properties": {
+        "breaks": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "jitter": {
+          "type": "number",
+          "format": "double"
+        },
+        "overshoot": {
+          "type": "number",
+          "format": "double"
+        },
+        "pressure_profile": {
+          "type": "string"
+        },
+        "retrace": {
+          "type": "boolean"
+        },
+        "speed_profile": {
+          "type": "string"
+        }
+      }
+    },
+    "Economy": {
+      "type": "object",
+      "required": [
+        "region_budgets"
+      ],
+      "properties": {
+        "global_cost_budget": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "region_budgets": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "EconomyCost": {
+      "type": "object",
+      "required": [
+        "arc_norm",
+        "curv_energy",
+        "n_ctrl",
+        "total"
+      ],
+      "properties": {
+        "arc_norm": {
+          "type": "number",
+          "format": "double"
+        },
+        "curv_energy": {
+          "type": "number",
+          "format": "double"
+        },
+        "n_ctrl": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "Element": {
+      "description": "可渲染元素。**无 measured 字段（C-01）。**",
+      "type": "object",
+      "required": [
+        "constraints",
+        "id",
+        "layer",
+        "payload",
+        "provenance",
+        "semantic_role",
+        "state",
+        "style_resolved",
+        "type",
+        "z"
+      ],
+      "properties": {
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": {
+          "description": "chart_spec / text / data 等 payload。"
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "role_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "semantic_role": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ElementState"
+        },
+        "style_resolved": {
+          "description": "主题解析后的显式值（无运行时隐式继承）。",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "theme_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/definitions/ElementType"
+        },
+        "z": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "ElementState": {
+      "type": "string",
+      "enum": [
+        "placeholder",
+        "hypothesis",
+        "resolved",
+        "frozen",
+        "deprecated"
+      ]
+    },
+    "ElementType": {
+      "type": "string",
+      "enum": [
+        "group",
+        "shape",
+        "text",
+        "chart",
+        "image",
+        "raster_layer"
+      ]
+    },
+    "Geometry": {
+      "type": "object",
+      "required": [
+        "closure",
+        "control_points",
+        "type"
+      ],
+      "properties": {
+        "closure": {
+          "$ref": "#/definitions/Closure"
+        },
+        "control_points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/GeometryKind"
+        }
+      }
+    },
+    "GeometryKind": {
+      "type": "string",
+      "enum": [
+        "bezier",
+        "polyline"
+      ]
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "required",
+        "strong",
+        "medium",
+        "weak"
+      ]
+    },
+    "ProcessVisibility": {
+      "type": "object",
+      "required": [
+        "archive",
+        "ghost"
+      ],
+      "properties": {
+        "archive": {
+          "type": "string"
+        },
+        "ghost": {
+          "type": "string"
+        }
+      }
+    },
+    "Provenance": {
+      "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "default": "",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "C-12：freeze 决策引用的证据报告（决策是内容，证据本身不是）。",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gate_token": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tier": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SceneMode": {
+      "type": "string",
+      "enum": [
+        "production",
+        "exploration"
+      ]
+    },
+    "SemanticCandidate": {
+      "description": "声明候选：plausibility 是独立可信度，不是分布（不要求和为 1）。",
+      "type": "object",
+      "required": [
+        "plausibility",
+        "role"
+      ],
+      "properties": {
+        "plausibility": {
+          "type": "number",
+          "format": "double"
+        },
+        "role": {
+          "type": "string"
+        }
+      }
+    },
+    "SpatialIndexMeta": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "rebuilt_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Stroke": {
+      "description": "手势线条。**无 measured 字段（C-01）；证据外置于证据库。**",
+      "type": "object",
+      "required": [
+        "brush",
+        "dynamics",
+        "economy_cost",
+        "geometry",
+        "id",
+        "intent",
+        "layer",
+        "provenance",
+        "semantic_candidates",
+        "state",
+        "z"
+      ],
+      "properties": {
+        "brush": {
+          "$ref": "#/definitions/Brush"
+        },
+        "dynamics": {
+          "$ref": "#/definitions/Dynamics"
+        },
+        "economy_cost": {
+          "$ref": "#/definitions/EconomyCost"
+        },
+        "geometry": {
+          "$ref": "#/definitions/Geometry"
+        },
+        "id": {
+          "type": "string"
+        },
+        "intent": {
+          "$ref": "#/definitions/StrokeIntent"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/definitions/Provenance"
+        },
+        "semantic_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SemanticCandidate"
+          }
+        },
+        "state": {
+          "$ref": "#/definitions/StrokeState"
+        },
+        "z": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "StrokeIntent": {
+      "type": "object",
+      "required": [
+        "ambiguity",
+        "economy",
+        "tension"
+      ],
+      "properties": {
+        "ambiguity": {
+          "type": "string"
+        },
+        "economy": {
+          "type": "string"
+        },
+        "tension": {
+          "type": "string"
+        }
+      }
+    },
+    "StrokeState": {
+      "type": "string",
+      "enum": [
+        "hypothesis",
+        "resolved",
+        "ghost",
+        "frozen",
+        "deprecated"
+      ]
+    },
+    "ThemeMeta": {
+      "type": "object",
+      "properties": {
+        "resolved_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

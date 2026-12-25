@@ -1,0 +1,163 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Transaction",
+  "type": "object",
+  "required": [
+    "actor",
+    "diff",
+    "intent",
+    "ops",
+    "status",
+    "tx_id"
+  ],
+  "properties": {
+    "actor": {
+      "type": "string"
+    },
+    "base_commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "diff": {
+      "$ref": "#/definitions/Diff"
+    },
+    "idempotency_key": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/IdempotencyKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "intent": {
+      "type": "string"
+    },
+    "ops": {
+      "type": "array",
+      "items": true
+    },
+    "rejection": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Rejection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "result_commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/definitions/TxStatus"
+    },
+    "tx_id": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "ContentKey": {
+      "description": "内容寻址键：sha256(canonical_v1 字节)。证据库与渲染缓存的键基。",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "minimum": 0.0
+      },
+      "maxItems": 32,
+      "minItems": 32
+    },
+    "Diff": {
+      "type": "object",
+      "required": [
+        "added",
+        "affected_regions",
+        "moved",
+        "removed"
+      ],
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "affected_regions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "moved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "IdempotencyKey": {
+      "description": "C-06：幂等键绑定 (actor, scene, ops_hash)，构造即绑定，无法伪造单字段键。",
+      "type": "object",
+      "required": [
+        "actor",
+        "ops_hash",
+        "scene"
+      ],
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "ops_hash": {
+          "$ref": "#/definitions/ContentKey"
+        },
+        "scene": {
+          "type": "string"
+        }
+      }
+    },
+    "Rejection": {
+      "description": "C-14：原子拒绝 + 冲突解释 + 可执行修复建议。",
+      "type": "object",
+      "required": [
+        "conflicts",
+        "explanation",
+        "repair_options"
+      ],
+      "properties": {
+        "conflicts": {
+          "type": "array",
+          "items": true
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "repair_options": {
+          "type": "array",
+          "items": true
+        }
+      }
+    },
+    "TxStatus": {
+      "type": "string",
+      "enum": [
+        "committed",
+        "rejected"
+      ]
+    }
+  }
+}

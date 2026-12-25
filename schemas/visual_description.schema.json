@@ -1,0 +1,441 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VisualDescription",
+  "type": "object",
+  "required": [
+    "affected_regions",
+    "commit",
+    "economy",
+    "elements",
+    "layout_summary",
+    "lod",
+    "metric_sources",
+    "mode",
+    "render_id",
+    "solver_facts",
+    "strokes",
+    "unresolved",
+    "warnings"
+  ],
+  "properties": {
+    "affected_regions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commit": {
+      "type": "string"
+    },
+    "economy": {
+      "$ref": "#/definitions/EconomyView"
+    },
+    "elements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ElementView"
+      }
+    },
+    "layout_summary": {
+      "description": "关系优先的自然语言布局摘要。",
+      "type": "string"
+    },
+    "lod": {
+      "$ref": "#/definitions/Lod"
+    },
+    "metric_sources": {
+      "description": "逐字段来源标签（C-02）。",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/SourceTag"
+      }
+    },
+    "mode": {
+      "$ref": "#/definitions/RenderMode"
+    },
+    "render_id": {
+      "type": "string"
+    },
+    "solver_facts": {
+      "$ref": "#/definitions/SolverFacts"
+    },
+    "strokes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/StrokeView"
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Unresolved"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "definitions": {
+    "ConstraintStatus": {
+      "type": "string",
+      "enum": [
+        "satisfied",
+        "violated",
+        "conflicted"
+      ]
+    },
+    "EconomyView": {
+      "type": "object",
+      "required": [
+        "calibration",
+        "spent"
+      ],
+      "properties": {
+        "budget": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "calibration": {
+          "type": "string"
+        },
+        "remaining": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "spent": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "ElementState": {
+      "type": "string",
+      "enum": [
+        "placeholder",
+        "hypothesis",
+        "resolved",
+        "frozen",
+        "deprecated"
+      ]
+    },
+    "ElementView": {
+      "type": "object",
+      "required": [
+        "bbox_norm",
+        "bbox_px",
+        "constraint_status",
+        "id",
+        "layer",
+        "occlusion",
+        "region_qualitative",
+        "role",
+        "state",
+        "visibility",
+        "z"
+      ],
+      "properties": {
+        "bbox_norm": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "bbox_px": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "constraint_status": {
+          "$ref": "#/definitions/ConstraintStatus"
+        },
+        "id": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "occlusion": {
+          "type": "string"
+        },
+        "region_qualitative": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ElementState"
+        },
+        "visibility": {
+          "type": "string"
+        },
+        "z": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "EvidenceStatus": {
+      "description": "描述中逐字段证据状态（含 v0.6.1 降级与 stale 标记）。",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "measured",
+            "judged",
+            "declared_only",
+            "not_measured"
+          ]
+        },
+        {
+          "description": "C-03：Render 不可用时的 computed 降级。",
+          "type": "string",
+          "enum": [
+            "not_computed"
+          ]
+        },
+        {
+          "description": "C-04：证据内容键与当前内容不匹配。",
+          "type": "string",
+          "enum": [
+            "stale_for_current_content"
+          ]
+        }
+      ]
+    },
+    "Lod": {
+      "type": "string",
+      "enum": [
+        "relations",
+        "regions",
+        "full"
+      ]
+    },
+    "RenderMode": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "formal",
+        "debug",
+        "summary",
+        "diff",
+        "line_only",
+        "ambiguity_overlay",
+        "underdrawing"
+      ]
+    },
+    "SolverFacts": {
+      "description": "求解器事实——描述的信息增益核心（反馈信息公理）。",
+      "type": "object",
+      "required": [
+        "moved_by_solver",
+        "underdetermined",
+        "violated"
+      ],
+      "properties": {
+        "moved_by_solver": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "underdetermined": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "violated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "SourceTag": {
+      "description": "度量来源四分法。描述与决策依据中四类不得混写。",
+      "oneOf": [
+        {
+          "description": "确定性几何计算（公式版本化）。",
+          "type": "object",
+          "required": [
+            "formula",
+            "kind"
+          ],
+          "properties": {
+            "formula": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "computed"
+              ]
+            }
+          }
+        },
+        {
+          "description": "识别模型测量（仪器版本化）。",
+          "type": "object",
+          "required": [
+            "instrument",
+            "kind"
+          ],
+          "properties": {
+            "instrument": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "measured"
+              ]
+            }
+          }
+        },
+        {
+          "description": "VLM/人工评审（不可变工件，重放只取回）。",
+          "type": "object",
+          "required": [
+            "instrument",
+            "kind"
+          ],
+          "properties": {
+            "instrument": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "judged"
+              ]
+            }
+          }
+        },
+        {
+          "description": "actor 声明的意图——不是证据。",
+          "type": "object",
+          "required": [
+            "actor",
+            "kind"
+          ],
+          "properties": {
+            "actor": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "declared"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "StrokeState": {
+      "type": "string",
+      "enum": [
+        "hypothesis",
+        "resolved",
+        "ghost",
+        "frozen",
+        "deprecated"
+      ]
+    },
+    "StrokeView": {
+      "type": "object",
+      "required": [
+        "cost",
+        "declared_candidates",
+        "evidence_status",
+        "id",
+        "state"
+      ],
+      "properties": {
+        "closure_gap": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "cost": {
+          "type": "number",
+          "format": "double"
+        },
+        "declared_candidates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence_status": {
+          "$ref": "#/definitions/EvidenceStatus"
+        },
+        "id": {
+          "type": "string"
+        },
+        "measured_ambiguity": {
+          "description": "以下测量字段是查询时 join 的投影，不入 scene_hash（C-01/C-07）。",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "measurement_source": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SourceTag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/StrokeState"
+        }
+      }
+    },
+    "Unresolved": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

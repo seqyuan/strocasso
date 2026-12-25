@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EvidenceEntry",
+  "type": "object",
+  "required": [
+    "content_key",
+    "created_at_commit",
+    "instrument",
+    "kind",
+    "replay_policy",
+    "report_ref",
+    "target"
+  ],
+  "properties": {
+    "content_key": {
+      "description": "hash(目标内容 + brush + 渲染上下文 + instrument + seed)。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContentKey"
+        }
+      ]
+    },
+    "created_at_commit": {
+      "type": "string"
+    },
+    "instrument": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/definitions/EvidenceKind"
+    },
+    "replay_policy": {
+      "$ref": "#/definitions/ReplayPolicy"
+    },
+    "report_ref": {
+      "type": "string"
+    },
+    "seed": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "ContentKey": {
+      "description": "内容寻址键：sha256(canonical_v1 字节)。证据库与渲染缓存的键基。",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "minimum": 0.0
+      },
+      "maxItems": 32,
+      "minItems": 32
+    },
+    "EvidenceKind": {
+      "type": "string",
+      "enum": [
+        "computed",
+        "measured",
+        "judged"
+      ]
+    },
+    "ReplayPolicy": {
+      "description": "C-10 重放三分：computed 重算；measured 重算或取回；judged 只取回。",
+      "type": "string",
+      "enum": [
+        "recompute",
+        "fetch"
+      ]
+    }
+  }
+}

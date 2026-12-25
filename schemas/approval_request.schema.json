@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ApprovalRequest",
+  "type": "object",
+  "required": [
+    "actor",
+    "op",
+    "request_id",
+    "scene",
+    "state",
+    "target"
+  ],
+  "properties": {
+    "actor": {
+      "type": "string"
+    },
+    "commit_range": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "op": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "scene": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/definitions/ApprovalState"
+    },
+    "target": true
+  },
+  "definitions": {
+    "ApprovalState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "denied",
+        "expired",
+        "revoked"
+      ]
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Element",
+  "description": "可渲染元素。**无 measured 字段（C-01）。**",
+  "type": "object",
+  "required": [
+    "constraints",
+    "id",
+    "layer",
+    "payload",
+    "provenance",
+    "semantic_role",
+    "state",
+    "style_resolved",
+    "type",
+    "z"
+  ],
+  "properties": {
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "id": {
+      "type": "string"
+    },
+    "layer": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payload": {
+      "description": "chart_spec / text / data 等 payload。"
+    },
+    "provenance": {
+      "$ref": "#/definitions/Provenance"
+    },
+    "role_description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "semantic_role": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/definitions/ElementState"
+    },
+    "style_resolved": {
+      "description": "主题解析后的显式值（无运行时隐式继承）。",
+      "type": "object",
+      "additionalProperties": true
+    },
+    "theme_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "type": {
+      "$ref": "#/definitions/ElementType"
+    },
+    "z": {
+      "type": "integer",
+      "format": "int64"
+    }
+  },
+  "definitions": {
+    "ElementState": {
+      "type": "string",
+      "enum": [
+        "placeholder",
+        "hypothesis",
+        "resolved",
+        "frozen",
+        "deprecated"
+      ]
+    },
+    "ElementType": {
+      "type": "string",
+      "enum": [
+        "group",
+        "shape",
+        "text",
+        "chart",
+        "image",
+        "raster_layer"
+      ]
+    },
+    "Provenance": {
+      "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "default": "",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "C-12：freeze 决策引用的证据报告（决策是内容，证据本身不是）。",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gate_token": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tier": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

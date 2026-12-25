@@ -1,0 +1,214 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Job",
+  "type": "object",
+  "required": [
+    "job_id",
+    "kind",
+    "provenance",
+    "status"
+  ],
+  "properties": {
+    "error": true,
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_hash": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ContentKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/definitions/JobKind"
+    },
+    "mutation": {
+      "description": "仅变更型 job 填写；查询/产物型为 None。",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/MutationBlock"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "provenance": {
+      "$ref": "#/definitions/Provenance"
+    },
+    "result_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/definitions/JobStatus"
+    }
+  },
+  "definitions": {
+    "ContentKey": {
+      "description": "内容寻址键：sha256(canonical_v1 字节)。证据库与渲染缓存的键基。",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "minimum": 0.0
+      },
+      "maxItems": 32,
+      "minItems": 32
+    },
+    "JobKind": {
+      "type": "string",
+      "enum": [
+        "render",
+        "critique",
+        "diffusion",
+        "export",
+        "replay",
+        "suppress",
+        "generate"
+      ]
+    },
+    "JobStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "MutationBlock": {
+      "type": "object",
+      "required": [
+        "base_commit",
+        "dependency_closure",
+        "target_regions"
+      ],
+      "properties": {
+        "base_commit": {
+          "type": "string"
+        },
+        "dependency_closure": {
+          "description": "v0.6.1：验证范围是依赖闭包/影响区域，不只目标区域。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "result_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_regions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "validation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MutationValidation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "MutationValidation": {
+      "description": "C-05 三分支。serde 命名遵循 v0.6.1：reapply_on_new_head（不叫 rebase）。",
+      "type": "string",
+      "enum": [
+        "committed",
+        "reapply_on_new_head",
+        "stale_rejected"
+      ]
+    },
+    "Provenance": {
+      "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "default": "",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "C-12：freeze 决策引用的证据报告（决策是内容，证据本身不是）。",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gate_token": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tier": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

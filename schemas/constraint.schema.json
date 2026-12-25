@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Constraint",
+  "type": "object",
+  "required": [
+    "id",
+    "params",
+    "priority",
+    "provenance",
+    "status",
+    "stay",
+    "subject",
+    "type"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "object": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "params": true,
+    "priority": {
+      "$ref": "#/definitions/Priority"
+    },
+    "provenance": {
+      "$ref": "#/definitions/Provenance"
+    },
+    "status": {
+      "$ref": "#/definitions/ConstraintStatus"
+    },
+    "stay": {
+      "type": "boolean"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "ConstraintStatus": {
+      "type": "string",
+      "enum": [
+        "satisfied",
+        "violated",
+        "conflicted"
+      ]
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "required",
+        "strong",
+        "medium",
+        "weak"
+      ]
+    },
+    "Provenance": {
+      "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "default": "",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "C-12：freeze 决策引用的证据报告（决策是内容，证据本身不是）。",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gate_token": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tier": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

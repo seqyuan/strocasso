@@ -1,0 +1,134 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Commit",
+  "description": "commit DAG 节点。内容权威（C-17）。",
+  "type": "object",
+  "required": [
+    "branch",
+    "commit_id",
+    "parents",
+    "pinned_versions",
+    "scene_hash",
+    "seeds"
+  ],
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "commit_id": {
+      "type": "string"
+    },
+    "parents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pinned_versions": {
+      "$ref": "#/definitions/PinnedVersions"
+    },
+    "scene_hash": {
+      "$ref": "#/definitions/ContentKey"
+    },
+    "seeds": {
+      "$ref": "#/definitions/Seeds"
+    },
+    "tx_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "definitions": {
+    "ContentKey": {
+      "description": "内容寻址键：sha256(canonical_v1 字节)。证据库与渲染缓存的键基。",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "minimum": 0.0
+      },
+      "maxItems": 32,
+      "minItems": 32
+    },
+    "PinnedVersions": {
+      "description": "重放确定性前提（C-10）。font_metrics/font_files 为 v0.6.1 新增 pin。",
+      "type": "object",
+      "required": [
+        "font_files"
+      ],
+      "properties": {
+        "canonical": {
+          "default": "canonical_v1",
+          "type": "string"
+        },
+        "diffusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_files": {
+          "description": "字体文件路径 → sha256。",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "font_metrics": {
+          "description": "字体度量实现版本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recognizer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "solver_rules": {
+          "default": "solver_rules_v1",
+          "type": "string"
+        }
+      }
+    },
+    "Seeds": {
+      "type": "object",
+      "properties": {
+        "diffusion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "jitter": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "prior": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    }
+  }
+}

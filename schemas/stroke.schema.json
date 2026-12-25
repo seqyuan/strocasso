@@ -1,0 +1,305 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Stroke",
+  "description": "手势线条。**无 measured 字段（C-01）；证据外置于证据库。**",
+  "type": "object",
+  "required": [
+    "brush",
+    "dynamics",
+    "economy_cost",
+    "geometry",
+    "id",
+    "intent",
+    "layer",
+    "provenance",
+    "semantic_candidates",
+    "state",
+    "z"
+  ],
+  "properties": {
+    "brush": {
+      "$ref": "#/definitions/Brush"
+    },
+    "dynamics": {
+      "$ref": "#/definitions/Dynamics"
+    },
+    "economy_cost": {
+      "$ref": "#/definitions/EconomyCost"
+    },
+    "geometry": {
+      "$ref": "#/definitions/Geometry"
+    },
+    "id": {
+      "type": "string"
+    },
+    "intent": {
+      "$ref": "#/definitions/StrokeIntent"
+    },
+    "layer": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenance": {
+      "$ref": "#/definitions/Provenance"
+    },
+    "semantic_candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/SemanticCandidate"
+      }
+    },
+    "state": {
+      "$ref": "#/definitions/StrokeState"
+    },
+    "z": {
+      "type": "integer",
+      "format": "int64"
+    }
+  },
+  "definitions": {
+    "Brush": {
+      "type": "object",
+      "required": [
+        "prior",
+        "seed"
+      ],
+      "properties": {
+        "prior": {
+          "type": "string"
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "Closure": {
+      "type": "string",
+      "enum": [
+        "open",
+        "closed"
+      ]
+    },
+    "Dynamics": {
+      "type": "object",
+      "required": [
+        "breaks",
+        "jitter",
+        "overshoot",
+        "pressure_profile",
+        "retrace",
+        "speed_profile"
+      ],
+      "properties": {
+        "breaks": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "jitter": {
+          "type": "number",
+          "format": "double"
+        },
+        "overshoot": {
+          "type": "number",
+          "format": "double"
+        },
+        "pressure_profile": {
+          "type": "string"
+        },
+        "retrace": {
+          "type": "boolean"
+        },
+        "speed_profile": {
+          "type": "string"
+        }
+      }
+    },
+    "EconomyCost": {
+      "type": "object",
+      "required": [
+        "arc_norm",
+        "curv_energy",
+        "n_ctrl",
+        "total"
+      ],
+      "properties": {
+        "arc_norm": {
+          "type": "number",
+          "format": "double"
+        },
+        "curv_energy": {
+          "type": "number",
+          "format": "double"
+        },
+        "n_ctrl": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "Geometry": {
+      "type": "object",
+      "required": [
+        "closure",
+        "control_points",
+        "type"
+      ],
+      "properties": {
+        "closure": {
+          "$ref": "#/definitions/Closure"
+        },
+        "control_points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/GeometryKind"
+        }
+      }
+    },
+    "GeometryKind": {
+      "type": "string",
+      "enum": [
+        "bezier",
+        "polyline"
+      ]
+    },
+    "Provenance": {
+      "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "default": "",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "C-12：freeze 决策引用的证据报告（决策是内容，证据本身不是）。",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gate_token": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prior": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tier": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tx": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SemanticCandidate": {
+      "description": "声明候选：plausibility 是独立可信度，不是分布（不要求和为 1）。",
+      "type": "object",
+      "required": [
+        "plausibility",
+        "role"
+      ],
+      "properties": {
+        "plausibility": {
+          "type": "number",
+          "format": "double"
+        },
+        "role": {
+          "type": "string"
+        }
+      }
+    },
+    "StrokeIntent": {
+      "type": "object",
+      "required": [
+        "ambiguity",
+        "economy",
+        "tension"
+      ],
+      "properties": {
+        "ambiguity": {
+          "type": "string"
+        },
+        "economy": {
+          "type": "string"
+        },
+        "tension": {
+          "type": "string"
+        }
+      }
+    },
+    "StrokeState": {
+      "type": "string",
+      "enum": [
+        "hypothesis",
+        "resolved",
+        "ghost",
+        "frozen",
+        "deprecated"
+      ]
+    }
+  }
+}

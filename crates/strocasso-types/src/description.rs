@@ -1,0 +1,101 @@
+//! VisualDescription：Kernel 状态投影 ⋈ Render computed ⋈ Evidence 证据（C-03/C-17）。
+//! 描述类型可携带测量投影值；内容类型不可（C-01）。
+
+use crate::{
+    CommitId, ConstraintId, ConstraintStatus, ElementId, ElementState, EvidenceStatus, SourceTag,
+    StrokeId, StrokeState,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderMode {
+    Draft,
+    Formal,
+    Debug,
+    Summary,
+    Diff,
+    LineOnly,
+    AmbiguityOverlay,
+    Underdrawing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Lod {
+    Relations,
+    Regions,
+    Full,
+}
+
+/// 求解器事实——描述的信息增益核心（反馈信息公理）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SolverFacts {
+    pub violated: Vec<ConstraintId>,
+    pub underdetermined: Vec<String>,
+    pub moved_by_solver: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ElementView {
+    pub id: ElementId,
+    pub role: String,
+    pub layer: String,
+    pub z: i64,
+    pub region_qualitative: String,
+    pub bbox_norm: [f64; 4],
+    pub bbox_px: [f64; 4],
+    pub visibility: String,
+    pub occlusion: String,
+    pub constraint_status: ConstraintStatus,
+    pub state: ElementState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StrokeView {
+    pub id: StrokeId,
+    pub declared_candidates: Vec<String>,
+    /// 以下测量字段是查询时 join 的投影，不入 scene_hash（C-01/C-07）。
+    pub measured_ambiguity: Option<f64>,
+    pub measurement_source: Option<SourceTag>,
+    pub evidence_ref: Option<String>,
+    pub evidence_status: EvidenceStatus,
+    pub closure_gap: Option<f64>,
+    pub cost: f64,
+    pub state: StrokeState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EconomyView {
+    pub budget: Option<f64>,
+    pub spent: f64,
+    pub remaining: Option<f64>,
+    pub calibration: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Unresolved {
+    pub id: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct VisualDescription {
+    pub render_id: String,
+    pub commit: CommitId,
+    pub mode: RenderMode,
+    pub lod: Lod,
+    /// 关系优先的自然语言布局摘要。
+    pub layout_summary: String,
+    pub elements: Vec<ElementView>,
+    pub strokes: Vec<StrokeView>,
+    pub solver_facts: SolverFacts,
+    pub economy: EconomyView,
+    pub unresolved: Vec<Unresolved>,
+    pub warnings: Vec<String>,
+    /// 逐字段来源标签（C-02）。
+    pub metric_sources: BTreeMap<String, SourceTag>,
+    pub affected_regions: Vec<String>,
+}

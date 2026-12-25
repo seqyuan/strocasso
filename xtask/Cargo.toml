@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+description = "Strocasso repo tasks: schema-gen (single source of truth), dep-check (dependency iron rules)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+strocasso-types = { path = "../crates/strocasso-types" }
+
+[lints]
+workspace = true
