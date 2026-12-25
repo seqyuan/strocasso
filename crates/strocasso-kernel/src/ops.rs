@@ -105,11 +105,19 @@ pub enum Op {
     SetStrokeGeometry {
         id: String,
         control_points: Vec<[f64; 2]>,
+        /// 输入坐标空间；canonical 存储恒为归一化（C-10）。
+        #[serde(default)]
+        coordinate_space: CoordinateSpace,
     },
     /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
     /// B1 换 add_stroke(candidate_id) 流。
+    /// 最小输入只需 id + geometry（其余中性默认）；economy_cost 内核权威推导，
+    /// 输入值被覆盖（C-02 computed:geometry_v1）。
     AddStroke {
         stroke: Box<Stroke>,
+        /// 输入坐标空间；px 按 canvas 换算为归一化后存储（C-10）。
+        #[serde(default)]
+        coordinate_space: CoordinateSpace,
     },
     SetPayload {
         id: String,
@@ -175,6 +183,49 @@ fn reject(explanation: impl Into<String>, repairs: Vec<Value>) -> KernelError {
         conflicts: vec![],
         repair_options: repairs,
     }
+}
+
+/// 归一化域出血容忍：笔触可越界 50%（overshoot）；超出即拒（审稿 P1.3：
+/// px 误用必须在边界被捕获，而非静默接受）。
+const NORM_BLEED: f64 = 0.5;
+
+/// 坐标换算 + 域校验（C-14 修复提示）。返回归一化点列。
+fn normalize_points(
+    pts: &[[f64; 2]],
+    space: CoordinateSpace,
+    canvas: &Canvas,
+) -> Result<Vec<[f64; 2]>, KernelError> {
+    let mut out = Vec::with_capacity(pts.len());
+    for p in pts {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err(reject("stroke control_points must be finite", vec![]));
+        }
+        let (x, y) = match space {
+            CoordinateSpace::Px => {
+                if canvas.w <= 0.0 || canvas.h <= 0.0 {
+                    return Err(reject(
+                        "canvas dimensions must be positive for px input",
+                        vec![],
+                    ));
+                }
+                (p[0] / canvas.w, p[1] / canvas.h)
+            }
+            CoordinateSpace::Normalized => (p[0], p[1]),
+        };
+        let lim = 1.0 + NORM_BLEED;
+        if x < -NORM_BLEED || x > lim || y < -NORM_BLEED || y > lim {
+            return Err(reject(
+                format!(
+                    "control point ({x}, {y}) outside normalized domain [-{NORM_BLEED}, {lim}]; \
+                     if input is pixels, use coordinate_space:\"px\""
+                ),
+                vec![json!({"op": "add_stroke", "coordinate_space": "px",
+                            "note": "resubmit pixel coordinates with coordinate_space=px"})],
+            ));
+        }
+        out.push([x, y]);
+    }
+    Ok(out)
 }
 
 /// C-11：用户编辑生成元素 → 标 detached，再生成时幸存。
@@ -600,34 +651,41 @@ pub fn execute(
                     fx.touched.insert(ElementId::from(t.clone()));
                 }
             }
-            Op::SetStrokeGeometry { id, control_points } => {
+            Op::SetStrokeGeometry {
+                id,
+                control_points,
+                coordinate_space,
+            } => {
+                let pts = normalize_points(control_points, *coordinate_space, &scene.canvas)?;
                 let st = scene
                     .strokes
                     .get_mut(&StrokeId::from(id.clone()))
                     .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
-                st.geometry.control_points = control_points.clone();
+                st.geometry.control_points = pts;
+                // 几何变更 → economy 同步重推（不得残留旧成本）。
+                st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
             }
-            Op::AddStroke { stroke } => {
+            Op::AddStroke {
+                stroke,
+                coordinate_space,
+            } => {
                 if scene.strokes.contains_key(&stroke.id) {
                     return Err(reject(
                         format!("stroke {} exists", stroke.id),
                         vec![json!({"op": "set_stroke_geometry", "id": stroke.id.0})],
                     ));
                 }
-                if stroke
-                    .geometry
-                    .control_points
-                    .iter()
-                    .any(|p| !p[0].is_finite() || !p[1].is_finite())
-                {
-                    return Err(reject(
-                        "stroke control_points must be finite".to_owned(),
-                        Vec::<Value>::new(),
-                    ));
-                }
-                fx.added.push(stroke.id.0.clone());
-                fx.touched.insert(ElementId::from(stroke.id.0.clone()));
-                scene.strokes.insert(stroke.id.clone(), (**stroke).clone());
+                let mut st = (**stroke).clone();
+                st.geometry.control_points = normalize_points(
+                    &st.geometry.control_points,
+                    *coordinate_space,
+                    &scene.canvas,
+                )?;
+                // economy_cost 内核权威（geometry_v1）；declared 值被覆盖（C-02）。
+                st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
+                fx.added.push(st.id.0.clone());
+                fx.touched.insert(ElementId::from(st.id.0.clone()));
+                scene.strokes.insert(st.id.clone(), st);
             }
             Op::SetPayload { id, payload } => {
                 let el = get_el(scene, id)?;

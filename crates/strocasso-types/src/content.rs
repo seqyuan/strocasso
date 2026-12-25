@@ -59,10 +59,11 @@ pub enum ElementState {
     Deprecated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StrokeState {
     Hypothesis,
+    #[default]
     Resolved,
     Ghost,
     Frozen,
@@ -152,20 +153,59 @@ pub struct Geometry {
     pub closure: Closure,
 }
 
+/// 笔触动力学。全字段可省：中性默认（uniform/0/无断笔），见 `Default`。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Dynamics {
+    #[serde(default = "uniform_profile")]
     pub speed_profile: String,
+    #[serde(default = "uniform_profile")]
     pub pressure_profile: String,
+    #[serde(default)]
     pub jitter: f64,
+    #[serde(default)]
     pub breaks: Vec<f64>,
+    #[serde(default)]
     pub retrace: bool,
+    #[serde(default)]
     pub overshoot: f64,
+}
+
+fn uniform_profile() -> String {
+    "uniform".into()
+}
+
+impl Default for Dynamics {
+    fn default() -> Self {
+        Self {
+            speed_profile: uniform_profile(),
+            pressure_profile: uniform_profile(),
+            jitter: 0.0,
+            breaks: vec![],
+            retrace: false,
+            overshoot: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Brush {
+    #[serde(default = "neutral_prior")]
     pub prior: String,
+    #[serde(default)]
     pub seed: u64,
+}
+
+fn neutral_prior() -> String {
+    "neutral".into()
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            prior: neutral_prior(),
+            seed: 0,
+        }
+    }
 }
 
 /// 声明候选：plausibility 是独立可信度，不是分布（不要求和为 1）。
@@ -177,34 +217,164 @@ pub struct SemanticCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StrokeIntent {
+    #[serde(default = "low_level")]
     pub tension: String,
+    #[serde(default = "minimal_level")]
     pub economy: String,
+    #[serde(default = "low_level")]
     pub ambiguity: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+fn low_level() -> String {
+    "low".into()
+}
+
+fn minimal_level() -> String {
+    "minimal".into()
+}
+
+impl Default for StrokeIntent {
+    fn default() -> Self {
+        Self {
+            tension: low_level(),
+            economy: minimal_level(),
+            ambiguity: low_level(),
+        }
+    }
+}
+
+/// 几何经济成本。**内核权威推导**（design v0.6.1 §8.3，geometry_v1）：
+/// 提交时 caller 供给值被覆盖；SourceTag = computed:geometry_v1（C-02）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct EconomyCost {
+    #[serde(default)]
     pub total: f64,
+    #[serde(default)]
     pub n_ctrl: u64,
+    #[serde(default)]
+    pub arc_norm: f64,
+    #[serde(default)]
+    pub curv_energy: f64,
+}
+
+/// 公式版本标签（C-02 `computed:<公式版本>`）。
+pub const ECONOMY_FORMULA: &str = "geometry_v1";
+
+/// geometry_v1 确定性几何度量（控制多边形近似）。单一事实源：
+/// kernel economy 推导与 render computed 共用（design v0.6.1 §8.3）。
+pub struct GeomMetrics {
+    pub n_ctrl: u64,
+    pub closure_gap: f64,
     pub arc_norm: f64,
     pub curv_energy: f64,
 }
 
+pub fn geometry_metrics(geom: &Geometry, canvas: &Canvas) -> GeomMetrics {
+    let pts = &geom.control_points;
+    let n_ctrl = pts.len() as u64;
+    if pts.len() < 2 {
+        return GeomMetrics {
+            n_ctrl,
+            closure_gap: 0.0,
+            arc_norm: 0.0,
+            curv_energy: 0.0,
+        };
+    }
+    let diag = (canvas.w.powi(2) + canvas.h.powi(2)).sqrt();
+    let mut len = 0.0;
+    let mut turn = 0.0;
+    for w in pts.windows(2) {
+        len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+    }
+    for w in pts.windows(3) {
+        let a = (w[1][1] - w[0][1]).atan2(w[1][0] - w[0][0]);
+        let b = (w[2][1] - w[1][1]).atan2(w[2][0] - w[1][0]);
+        let mut d = b - a;
+        while d > std::f64::consts::PI {
+            d -= 2.0 * std::f64::consts::PI;
+        }
+        while d < -std::f64::consts::PI {
+            d += 2.0 * std::f64::consts::PI;
+        }
+        turn += d.abs();
+    }
+    let len_px = len * diag; // 归一化 → 像素近似
+    let closure_gap = if geom.closure == Closure::Closed {
+        0.0
+    } else {
+        let d = ((pts[pts.len() - 1][0] - pts[0][0]).powi(2)
+            + (pts[pts.len() - 1][1] - pts[0][1]).powi(2))
+        .sqrt();
+        if len > 0.0 {
+            d / len
+        } else {
+            0.0
+        }
+    };
+    GeomMetrics {
+        n_ctrl,
+        closure_gap,
+        arc_norm: if diag > 0.0 { len_px / diag } else { 0.0 },
+        curv_energy: if len_px > 0.0 { turn / len_px } else { 0.0 },
+    }
+}
+
+impl EconomyCost {
+    /// design v0.6.1 §8.3：total = 1 + 0.15·max(0, n_ctrl−4) + 2·arc_norm + 0.5·curv_energy。
+    pub fn from_geometry(geom: &Geometry, canvas: &Canvas) -> Self {
+        let m = geometry_metrics(geom, canvas);
+        Self {
+            total: 1.0
+                + 0.15 * m.n_ctrl.saturating_sub(4) as f64
+                + 2.0 * m.arc_norm
+                + 0.5 * m.curv_energy,
+            n_ctrl: m.n_ctrl,
+            arc_norm: m.arc_norm,
+            curv_energy: m.curv_energy,
+        }
+    }
+}
+
+/// 坐标空间（op 层输入便利；canonical 存储恒为归一化，C-10 不变）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinateSpace {
+    #[default]
+    Normalized,
+    Px,
+}
+
 /// 手势线条。**无 measured 字段（C-01）；证据外置于证据库。**
+/// 最小输入只需 id + geometry；其余字段中性默认（LLM 可操作性，审稿 P1.2）。
+/// economy_cost 由内核在提交时权威推导，输入值被覆盖。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Stroke {
     pub id: StrokeId,
     pub geometry: Geometry,
+    #[serde(default)]
     pub dynamics: Dynamics,
+    #[serde(default)]
     pub brush: Brush,
+    #[serde(default)]
     pub semantic_candidates: Vec<SemanticCandidate>,
+    #[serde(default)]
     pub intent: StrokeIntent,
+    #[serde(default)]
     pub economy_cost: EconomyCost,
+    #[serde(default)]
     pub state: StrokeState,
+    #[serde(default = "default_stroke_layer")]
     pub layer: String,
+    #[serde(default)]
     pub z: i64,
+    #[serde(default)]
     pub parent: Option<ElementId>,
+    #[serde(default)]
     pub provenance: Provenance,
+}
+
+fn default_stroke_layer() -> String {
+    "content".into()
 }
 
 impl Stroke {

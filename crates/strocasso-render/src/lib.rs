@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use strocasso_types::{
-    ElementId, ElementState, ElementType, Rect, RenderBackend, RenderMode, Scene, StrokeState,
+    geometry_metrics, ElementId, ElementState, ElementType, Rect, RenderBackend, RenderMode, Scene,
+    StrokeState,
 };
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
 
@@ -222,49 +223,19 @@ impl RenderBackend for HeadlessRenderer {
         scene: &Scene,
         _values: &BTreeMap<ElementId, Rect>,
     ) -> Result<Value, String> {
-        let diag = (scene.canvas.w.powi(2) + scene.canvas.h.powi(2)).sqrt();
         let mut out = serde_json::Map::new();
         for st in scene.strokes.values() {
-            let pts = &st.geometry.control_points;
-            if pts.len() < 2 {
+            if st.geometry.control_points.len() < 2 {
                 continue;
             }
-            let mut len = 0.0;
-            let mut turn = 0.0;
-            for w in pts.windows(2) {
-                len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-            }
-            for w in pts.windows(3) {
-                let a = (w[1][1] - w[0][1]).atan2(w[1][0] - w[0][0]);
-                let b = (w[2][1] - w[1][1]).atan2(w[2][0] - w[1][0]);
-                let mut d = b - a;
-                while d > std::f64::consts::PI {
-                    d -= 2.0 * std::f64::consts::PI;
-                }
-                while d < -std::f64::consts::PI {
-                    d += 2.0 * std::f64::consts::PI;
-                }
-                turn += d.abs();
-            }
-            let len_px = len * diag; // 归一化 → 像素近似
-            let gap = if st.geometry.closure == strocasso_types::Closure::Closed {
-                0.0
-            } else {
-                let d = ((pts[pts.len() - 1][0] - pts[0][0]).powi(2)
-                    + (pts[pts.len() - 1][1] - pts[0][1]).powi(2))
-                .sqrt();
-                if len > 0.0 {
-                    d / len
-                } else {
-                    0.0
-                }
-            };
+            // 单一事实源：与 kernel economy 推导共用 types::geometry_metrics。
+            let m = geometry_metrics(&st.geometry, &scene.canvas);
             out.insert(
                 st.id.to_string(),
                 json!({
-                    "closure_gap": gap,
-                    "arc_norm": if diag > 0.0 { len_px / diag } else { 0.0 },
-                    "curv_energy": if len_px > 0.0 { turn / len_px } else { 0.0 },
+                    "closure_gap": m.closure_gap,
+                    "arc_norm": m.arc_norm,
+                    "curv_energy": m.curv_energy,
                 }),
             );
         }

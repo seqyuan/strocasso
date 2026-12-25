@@ -1299,3 +1299,215 @@ fn c17_snapshot_head_hygiene() {
         "历史快照不可改写"
     );
 }
+
+/// 审稿 P1.2：最小 AddStroke（id+geometry）中性默认；economy_cost 内核权威推导，
+/// declared 值被覆盖；C-02 computed 标签；C-10 确定性。
+#[test]
+fn c10_stroke_minimal_defaults_and_economy_computed() {
+    let mut k = kernel();
+    let ops = vec![op(json!({"op": "add_stroke", "stroke": {
+        "id": "st_min",
+        "geometry": {"type": "polyline", "control_points": [[0.1, 0.1], [0.5, 0.5], [0.9, 0.2]], "closure": "open"}
+    }}))];
+    k.apply_ops("llm_actor", "minimal stroke", ops.clone(), None, None)
+        .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("st_min")];
+    // 中性默认
+    assert_eq!(st.state, StrokeState::Resolved);
+    assert_eq!(st.layer, "content");
+    assert_eq!(st.z, 0);
+    assert!(st.parent.is_none());
+    assert_eq!(st.dynamics.speed_profile, "uniform");
+    assert_eq!(st.dynamics.jitter, 0.0);
+    assert_eq!(st.brush.prior, "neutral");
+    assert_eq!(st.intent.tension, "low");
+    assert_eq!(st.intent.economy, "minimal");
+    assert!(st.semantic_candidates.is_empty());
+    // economy 推导：n_ctrl 正确，total 符合 §8.3 权重公式（由存储分量独立重算）
+    assert_eq!(st.economy_cost.n_ctrl, 3);
+    assert!(st.economy_cost.arc_norm > 0.0);
+    assert!(st.economy_cost.curv_energy > 0.0, "有转角必有曲率能");
+    let econ = st.economy_cost.clone();
+    let expect_total = 1.0
+        + 0.15 * econ.n_ctrl.saturating_sub(4) as f64
+        + 2.0 * econ.arc_norm
+        + 0.5 * econ.curv_energy;
+    assert!((econ.total - expect_total).abs() < 1e-12);
+
+    // C-02：describe 标签 computed:geometry_v1
+    let d = k.describe(Lod::Full, false);
+    let tag = serde_json::to_value(&d.metric_sources["st_min.economy_cost"]).unwrap();
+    assert_eq!(tag["kind"], "computed");
+    assert_eq!(tag["formula"], "geometry_v1");
+
+    // declared economy 被内核覆盖（逃生舱仍接受完整形式，但成本不由 caller 定）
+    k.apply_ops(
+        "llm_actor",
+        "full form",
+        vec![op(json!({"op": "add_stroke", "stroke": {
+            "id": "st_full",
+            "geometry": {"type": "polyline", "control_points": [[0.1, 0.1], [0.5, 0.5], [0.9, 0.2]], "closure": "open"},
+            "economy_cost": {"total": 999.0, "n_ctrl": 99, "arc_norm": 9.0, "curv_energy": 9.0}
+        }}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st2 = &k.scene().strokes[&StrokeId::from("st_full")];
+    assert_ne!(st2.economy_cost.total, 999.0);
+    assert_eq!(st2.economy_cost.n_ctrl, 3);
+    assert_eq!(st2.economy_cost.total, econ.total, "同几何同成本");
+
+    // C-10：另一 kernel 重放同 ops → 逐位一致
+    let mut k2 = kernel();
+    k2.apply_ops("llm_actor", "minimal stroke", ops, None, None)
+        .unwrap();
+    let st3 = &k2.scene().strokes[&StrokeId::from("st_min")];
+    assert_eq!(st3.economy_cost.total, econ.total);
+    assert_eq!(st3.economy_cost.arc_norm, econ.arc_norm);
+    assert_eq!(st3.economy_cost.curv_energy, econ.curv_energy);
+}
+
+/// 几何变更 → economy 同步重推，不得残留旧成本。
+#[test]
+fn c10_set_stroke_geometry_recomputes_economy() {
+    let mut k = kernel();
+    k.apply_ops(
+        "llm_actor",
+        "s",
+        vec![op(json!({"op": "add_stroke", "stroke": {
+            "id": "st_g",
+            "geometry": {"type": "polyline", "control_points": [[0.1, 0.1], [0.5, 0.5]], "closure": "open"}
+        }}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let before = k.scene().strokes[&StrokeId::from("st_g")]
+        .economy_cost
+        .clone();
+    assert_eq!(before.n_ctrl, 2);
+    k.apply_ops(
+        "llm_actor",
+        "reshape",
+        vec![op(json!({"op": "set_stroke_geometry", "id": "st_g",
+            "control_points": [[0.1, 0.1], [0.3, 0.6], [0.5, 0.5], [0.9, 0.2]]}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let after = &k.scene().strokes[&StrokeId::from("st_g")].economy_cost;
+    assert_eq!(after.n_ctrl, 4);
+    assert!(after.curv_energy > 0.0);
+    assert_ne!(after.total, before.total);
+}
+
+/// 审稿 P1.3：coordinate_space px 换算（canonical 仍归一化，C-10）；
+/// 域校验捕获 px 误用（C-14 修复提示）；出血容忍；SetStrokeGeometry 同权校验。
+#[test]
+fn c14_coordinate_space_px_and_domain() {
+    let mut k = kernel(); // canvas 1200×800
+                          // px → 归一化
+    k.apply_ops(
+        "llm_actor",
+        "px",
+        vec![op(json!({"op": "add_stroke", "coordinate_space": "px", "stroke": {
+            "id": "st_px",
+            "geometry": {"type": "polyline", "control_points": [[600.0, 400.0], [900.0, 600.0]], "closure": "open"}
+        }}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let pts = &k.scene().strokes[&StrokeId::from("st_px")]
+        .geometry
+        .control_points;
+    assert_eq!(pts, &vec![[0.5, 0.5], [0.75, 0.75]]);
+
+    // set_stroke_geometry 同样支持 px
+    k.apply_ops(
+        "llm_actor",
+        "px2",
+        vec![op(
+            json!({"op": "set_stroke_geometry", "id": "st_px", "coordinate_space": "px",
+            "control_points": [[120.0, 80.0], [240.0, 160.0]]}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let pts = &k.scene().strokes[&StrokeId::from("st_px")]
+        .geometry
+        .control_points;
+    assert_eq!(pts, &vec![[0.1, 0.1], [0.2, 0.2]]);
+
+    // px 误用为归一化 → 拒绝 + 修复提示
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "bad",
+            vec![op(json!({"op": "add_stroke", "stroke": {
+                "id": "st_bad",
+                "geometry": {"type": "polyline", "control_points": [[400.0, 300.0], [500.0, 400.0]], "closure": "open"}
+            }}))],
+            None,
+            None,
+        )
+        .unwrap_err();
+    match err {
+        KernelError::Rejected {
+            explanation,
+            repair_options,
+            ..
+        } => {
+            assert!(explanation.contains("px"), "解释须指路 coordinate_space");
+            assert!(
+                serde_json::to_string(&repair_options)
+                    .unwrap()
+                    .contains("coordinate_space"),
+                "C-14 修复选项"
+            );
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    assert!(
+        !k.scene().strokes.contains_key(&StrokeId::from("st_bad")),
+        "失败状态不变"
+    );
+
+    // 出血容忍：[-0.5, 1.5] 内接受，超出拒绝
+    for (id, pt, ok) in [
+        ("st_bleed_hi", [1.2, 0.5], true),
+        ("st_bleed_lo", [-0.4, 0.5], true),
+        ("st_out_lo", [-0.6, 0.5], false),
+        ("st_out_hi", [0.5, 1.6], false),
+    ] {
+        let r = k.apply_ops(
+            "llm_actor",
+            "bleed",
+            vec![op(json!({"op": "add_stroke", "stroke": {
+                "id": id,
+                "geometry": {"type": "polyline", "control_points": [[0.5, 0.5], pt], "closure": "open"}
+            }}))],
+            None,
+            None,
+        );
+        assert_eq!(r.is_ok(), ok, "{id}");
+    }
+
+    // SetStrokeGeometry 非有限值（Rust API 通道；JSON 无法表达 NaN）
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "nan",
+            vec![Op::SetStrokeGeometry {
+                id: "st_px".into(),
+                control_points: vec![[f64::NAN, 0.0]],
+                coordinate_space: CoordinateSpace::Normalized,
+            }],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err, KernelError::Rejected { .. }));
+}

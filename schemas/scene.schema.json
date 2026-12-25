@@ -96,15 +96,13 @@
   "definitions": {
     "Brush": {
       "type": "object",
-      "required": [
-        "prior",
-        "seed"
-      ],
       "properties": {
         "prior": {
+          "default": "neutral",
           "type": "string"
         },
         "seed": {
+          "default": 0,
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -217,17 +215,11 @@
       }
     },
     "Dynamics": {
+      "description": "笔触动力学。全字段可省：中性默认（uniform/0/无断笔），见 `Default`。",
       "type": "object",
-      "required": [
-        "breaks",
-        "jitter",
-        "overshoot",
-        "pressure_profile",
-        "retrace",
-        "speed_profile"
-      ],
       "properties": {
         "breaks": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "number",
@@ -235,20 +227,25 @@
           }
         },
         "jitter": {
+          "default": 0.0,
           "type": "number",
           "format": "double"
         },
         "overshoot": {
+          "default": 0.0,
           "type": "number",
           "format": "double"
         },
         "pressure_profile": {
+          "default": "uniform",
           "type": "string"
         },
         "retrace": {
+          "default": false,
           "type": "boolean"
         },
         "speed_profile": {
+          "default": "uniform",
           "type": "string"
         }
       }
@@ -273,28 +270,27 @@
       }
     },
     "EconomyCost": {
+      "description": "几何经济成本。**内核权威推导**（design v0.6.1 §8.3，geometry_v1）： 提交时 caller 供给值被覆盖；SourceTag = computed:geometry_v1（C-02）。",
       "type": "object",
-      "required": [
-        "arc_norm",
-        "curv_energy",
-        "n_ctrl",
-        "total"
-      ],
       "properties": {
         "arc_norm": {
+          "default": 0.0,
           "type": "number",
           "format": "double"
         },
         "curv_energy": {
+          "default": 0.0,
           "type": "number",
           "format": "double"
         },
         "n_ctrl": {
+          "default": 0,
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
         },
         "total": {
+          "default": 0.0,
           "type": "number",
           "format": "double"
         }
@@ -575,30 +571,51 @@
       }
     },
     "Stroke": {
-      "description": "手势线条。**无 measured 字段（C-01）；证据外置于证据库。**",
+      "description": "手势线条。**无 measured 字段（C-01）；证据外置于证据库。** 最小输入只需 id + geometry；其余字段中性默认（LLM 可操作性，审稿 P1.2）。 economy_cost 由内核在提交时权威推导，输入值被覆盖。",
       "type": "object",
       "required": [
-        "brush",
-        "dynamics",
-        "economy_cost",
         "geometry",
-        "id",
-        "intent",
-        "layer",
-        "provenance",
-        "semantic_candidates",
-        "state",
-        "z"
+        "id"
       ],
       "properties": {
         "brush": {
-          "$ref": "#/definitions/Brush"
+          "default": {
+            "prior": "neutral",
+            "seed": 0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/Brush"
+            }
+          ]
         },
         "dynamics": {
-          "$ref": "#/definitions/Dynamics"
+          "default": {
+            "breaks": [],
+            "jitter": 0.0,
+            "overshoot": 0.0,
+            "pressure_profile": "uniform",
+            "retrace": false,
+            "speed_profile": "uniform"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/Dynamics"
+            }
+          ]
         },
         "economy_cost": {
-          "$ref": "#/definitions/EconomyCost"
+          "default": {
+            "arc_norm": 0.0,
+            "curv_energy": 0.0,
+            "n_ctrl": 0,
+            "total": 0.0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/EconomyCost"
+            }
+          ]
         },
         "geometry": {
           "$ref": "#/definitions/Geometry"
@@ -607,30 +624,63 @@
           "type": "string"
         },
         "intent": {
-          "$ref": "#/definitions/StrokeIntent"
+          "default": {
+            "ambiguity": "low",
+            "economy": "minimal",
+            "tension": "low"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/StrokeIntent"
+            }
+          ]
         },
         "layer": {
+          "default": "content",
           "type": "string"
         },
         "parent": {
+          "default": null,
           "type": [
             "string",
             "null"
           ]
         },
         "provenance": {
-          "$ref": "#/definitions/Provenance"
+          "default": {
+            "actor": "",
+            "evidence": [],
+            "gate_token": null,
+            "job": null,
+            "prior": null,
+            "reason": null,
+            "seed": null,
+            "tier": null,
+            "tx": null
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/Provenance"
+            }
+          ]
         },
         "semantic_candidates": {
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/definitions/SemanticCandidate"
           }
         },
         "state": {
-          "$ref": "#/definitions/StrokeState"
+          "default": "resolved",
+          "allOf": [
+            {
+              "$ref": "#/definitions/StrokeState"
+            }
+          ]
         },
         "z": {
+          "default": 0,
           "type": "integer",
           "format": "int64"
         }
@@ -638,19 +688,17 @@
     },
     "StrokeIntent": {
       "type": "object",
-      "required": [
-        "ambiguity",
-        "economy",
-        "tension"
-      ],
       "properties": {
         "ambiguity": {
+          "default": "low",
           "type": "string"
         },
         "economy": {
+          "default": "minimal",
           "type": "string"
         },
         "tension": {
+          "default": "low",
           "type": "string"
         }
       }

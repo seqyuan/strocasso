@@ -237,6 +237,13 @@ pub fn build(
                         },
                     );
                 }
+                // economy_cost 内核权威推导（审稿 P1.2）→ computed 标签（C-02）。
+                metric_sources.insert(
+                    format!("{}.economy_cost", st.id),
+                    SourceTag::Computed {
+                        formula: ECONOMY_FORMULA.into(),
+                    },
+                );
                 StrokeView {
                     id: st.id.clone(),
                     declared_candidates: st
