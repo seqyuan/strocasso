@@ -472,4 +472,75 @@ impl Kernel {
         }
         Ok(scene)
     }
+
+    /// A0 持久化：state.json（原子写：tmp+rename）。A2 换 rusqlite + 内容寻址对象。
+    pub fn save(&self, dir: &std::path::Path) -> Result<(), KernelError> {
+        #[derive(Serialize, Deserialize)]
+        struct Persisted {
+            scene: Scene,
+            anchors: BTreeSet<ElementId>,
+            store: CommitStore,
+            dedup: Vec<(IdempotencyKey, TxResult)>,
+            tx_counter: u64,
+            touched: BTreeSet<ElementId>,
+            values: BTreeMap<ElementId, Rect>,
+        }
+        let p = Persisted {
+            scene: self.scene.clone(),
+            anchors: self.anchors.clone(),
+            store: self.store.clone(),
+            dedup: self.dedup.clone().into_iter().collect(),
+            tx_counter: self.tx_counter,
+            touched: self.touched.clone(),
+            values: self.seed_values(),
+        };
+        std::fs::create_dir_all(dir).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(&p).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let tmp = dir.join("state.json.tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        std::fs::rename(&tmp, dir.join("state.json"))
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load(
+        dir: &std::path::Path,
+        fonts: Arc<dyn FontMetrics>,
+        evidence: Arc<dyn EvidenceStore>,
+        gate: Arc<dyn Gate>,
+    ) -> Result<Self, KernelError> {
+        #[derive(Deserialize)]
+        struct Persisted {
+            scene: Scene,
+            anchors: BTreeSet<ElementId>,
+            store: CommitStore,
+            dedup: Vec<(IdempotencyKey, TxResult)>,
+            tx_counter: u64,
+            touched: BTreeSet<ElementId>,
+            values: BTreeMap<ElementId, Rect>,
+        }
+        let bytes = std::fs::read(dir.join("state.json"))
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let p: Persisted =
+            serde_json::from_slice(&bytes).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let mut k = Self {
+            scene: p.scene,
+            anchors: p.anchors,
+            store: p.store,
+            dedup: p.dedup.into_iter().collect(),
+            evidence,
+            gate,
+            fonts,
+            render: None,
+            last_outcome: None,
+            touched: p.touched,
+            tx_counter: p.tx_counter,
+        };
+        // 跨进程稳定性：以持久化的上次解为 stay 基准重建。
+        k.last_outcome = k
+            .solve_scene(&k.scene.clone(), &k.anchors.clone(), &p.values)
+            .ok();
+        Ok(k)
+    }
 }

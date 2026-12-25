@@ -31,6 +31,8 @@ pub enum GateError {
     AgentCannotApprove,
     #[error("invalid state transition")]
     InvalidTransition,
+    #[error("state: {0}")]
+    State(String),
 }
 
 pub trait Gate: Send + Sync {
@@ -46,7 +48,7 @@ pub struct LocalGateStub {
     inner: Mutex<Inner>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Inner {
     requests: BTreeMap<RequestId, ApprovalRequest>,
     tokens: BTreeMap<String, GateTokenClaims>,
@@ -65,6 +67,19 @@ impl LocalGateStub {
 
     pub fn audit_log(&self) -> Vec<Value> {
         self.inner.lock().unwrap().audit.clone()
+    }
+
+    /// CLI 持久化（形态 A）。
+    pub fn snapshot(&self) -> Value {
+        serde_json::to_value(&*self.inner.lock().unwrap()).unwrap()
+    }
+
+    pub fn restore(v: Value) -> Result<Self, GateError> {
+        let inner: Inner =
+            serde_json::from_value(v).map_err(|e| GateError::State(e.to_string()))?;
+        Ok(Self {
+            inner: Mutex::new(inner),
+        })
     }
 }
 

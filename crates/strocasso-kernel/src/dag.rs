@@ -10,6 +10,7 @@ use strocasso_types::{
 #[error("CAS conflict: branch head moved")]
 pub struct CasConflict;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CommitStore {
     commits: BTreeMap<CommitId, Commit>,
     /// commit → (scene 快照, anchors)。快照策略 A0 全量；A2 周期快照+增量链。

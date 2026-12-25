@@ -1,0 +1,28 @@
+[package]
+name = "strocasso-cli"
+description = "strocasso CLI: Form A composition root (kernel + render + gate stub in one binary; ADR-0003)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "strocasso"
+path = "src/main.rs"
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+strocasso-kernel = { path = "../strocasso-kernel" }
+strocasso-render = { path = "../strocasso-render" }
+strocasso-fonts = { path = "../strocasso-fonts" }
+strocasso-evidence = { path = "../strocasso-evidence" }
+strocasso-gate = { path = "../strocasso-gate" }
+strocasso-mcp = { path = "../strocasso-mcp" }
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true
