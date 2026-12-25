@@ -18,4 +18,4 @@
 | 12 | scene_hash 覆盖范围 | 内容投影，不含 head/branch/索引元数据/存储引用 | 已判定 |
 | 13 | A0.5 鲁棒性 | k=1 首轮已通过（裕度大）；k=3 多数表决 + 跨模型复现为可选后续 | 开放 |
 | 14 | E4 欠约束修复引导 | repair_options 增加"弱优先级补自由度"提示（A0.5 失败模式分析） | 开放（A1a 顺带） |
-| 15 | Release Linux glibc 兼容 | 公版 linux-gnu 构建于 ubuntu-latest（需 glibc ≥2.39）；本机 2.28 无法运行 → 从 v0.1.0 tag 本地 release 构建安装（功能等价）。根治：v0.1.1 改 x86_64-unknown-linux-musl 静态目标（纯 Rust 依赖可行），评估后实施 | 开放（P2） |
+| 15 | Release Linux glibc 兼容 | 根治已实施：x86_64-unknown-linux-musl 静态目标（零 C 依赖，reqwest 仅 dev）；本机 static-pie 验证通过，glibc 2.28 可跑；CI 矩阵已加，待 v0.1.1 发布 | 已解决（待发布） |
