@@ -6,6 +6,8 @@
 
 pub mod fs;
 
+pub use fs::FsEvidenceStore;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;

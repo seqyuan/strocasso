@@ -11,7 +11,7 @@ use strocasso_fonts::StubMetrics;
 use strocasso_gate::{Gate, LocalGateStub};
 use strocasso_kernel::{Kernel, Op};
 use strocasso_render::HeadlessRenderer;
-use strocasso_types::{ElementId, IdempotencyKey, Lod, Rect, RenderMode};
+use strocasso_types::{CriticLoop, CritiqueOpts, ElementId, IdempotencyKey, Lod, Rect, RenderMode};
 
 #[derive(Parser)]
 #[command(
@@ -62,6 +62,21 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// B0：Critic 测量（不提交、不移动 head，C-07；证据落盘）
+    Critique {
+        target: String,
+        /// inner | outer
+        #[arg(long, default_value = "inner")]
+        r#loop: String,
+        /// 外环问卷（逗号分隔）
+        #[arg(long)]
+        questions: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        /// role 词表（逗号分隔；缺省 = 候选 ∪ 场景角色）
+        #[arg(long)]
+        roles: Option<String>,
+    },
     /// 场景信息
     Info,
     /// MCP stdio 服务（agent 接入）
@@ -107,13 +122,35 @@ fn save_gate(store: &std::path::Path, gate: &LocalGateStub) {
 }
 
 fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Kernel {
-    Kernel::load(
-        store,
-        Arc::new(StubMetrics),
-        Arc::new(InMemoryEvidence::new()),
-        gate,
-    )
-    .expect("kernel load (run `strocasso init` first)")
+    // B0：证据持久化（judged 重放只取回，C-10）+ Render/Critic 装配（组合根）。
+    let evidence = Arc::new(
+        strocasso_evidence::FsEvidenceStore::open(store.join("evidence"))
+            .expect("evidence store open"),
+    );
+    Kernel::load(store, Arc::new(StubMetrics), evidence, gate)
+        .expect("kernel load (run `strocasso init` first)")
+        .with_render(Arc::new(HeadlessRenderer::new()))
+        .with_critic(critic_backend(store))
+}
+
+/// B0 仪器选择：STROCASSO_CRITIC=sidecar → Python sidecar（CLIP 内环/VLM 外环）；
+/// 缺省 stub（诚实占位，仪器串含 stub）。HF 缓存落 store 下（大盘，home 零写入）。
+fn critic_backend(store: &std::path::Path) -> Arc<dyn strocasso_types::CriticBackend> {
+    if std::env::var("STROCASSO_CRITIC").as_deref() == Ok("sidecar") {
+        let python = std::env::var("STROCASSO_SIDECAR_PYTHON").unwrap_or_else(|_| "python3".into());
+        let script = std::env::var("STROCASSO_SIDECAR_SCRIPT")
+            .unwrap_or_else(|_| "sidecar/critic.py".into());
+        let mut sc = strocasso_jobs::sidecar::SidecarCritic::new(python, script);
+        if std::env::var("HF_HOME").is_err() {
+            sc = sc.with_env("HF_HOME", store.join("cache/hf").display().to_string());
+        }
+        if std::env::var("HF_ENDPOINT").is_err() {
+            sc = sc.with_env("HF_ENDPOINT", "https://hf-mirror.com");
+        }
+        Arc::new(sc)
+    } else {
+        Arc::new(strocasso_types::StubCritic)
+    }
 }
 
 fn lod_parse(s: &str) -> Lod {
@@ -227,6 +264,38 @@ fn main() {
             std::fs::write(&out, bytes).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
             println!("{}", json!({"rendered": out, "mode": mode}));
         }
+        Cmd::Critique {
+            target,
+            r#loop,
+            questions,
+            seed,
+            roles,
+        } => {
+            let mut k = load_kernel(&cli.store, gate);
+            let loop_kind = if r#loop == "outer" {
+                CriticLoop::Outer
+            } else {
+                CriticLoop::Inner
+            };
+            let split = |s: Option<String>| -> Option<Vec<String>> {
+                s.map(|x| {
+                    x.split(',')
+                        .map(|p| p.trim().to_owned())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+            };
+            let opts = CritiqueOpts {
+                questions: split(questions).unwrap_or_default(),
+                seed,
+                roles: split(roles),
+            };
+            match k.request_critique("cli_user", &target, loop_kind, opts) {
+                // C-07：测量不重写 state.json；证据已经 FsEvidenceStore 落盘。
+                Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                Err(e) => fail(e.to_json()),
+            }
+        }
         Cmd::Info => {
             let k = load_kernel(&cli.store, gate);
             println!("{}", serde_json::to_string_pretty(&k.scene_info()).unwrap());
@@ -234,7 +303,13 @@ fn main() {
         Cmd::Serve => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             rt.block_on(async {
-                if let Err(e) = strocasso_mcp::serve_stdio(cli.store).await {
+                let render =
+                    Some(Arc::new(HeadlessRenderer::new())
+                        as Arc<dyn strocasso_types::RenderBackend>);
+                let critic = Some(critic_backend(&cli.store));
+                if let Err(e) =
+                    strocasso_mcp::serve_stdio_with_backends(cli.store, render, critic).await
+                {
                     eprintln!("serve error: {e}");
                     std::process::exit(1);
                 }

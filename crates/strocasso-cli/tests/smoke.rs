@@ -124,3 +124,105 @@ fn a0_smoke_layout_stability_retry_render() {
 
     std::fs::remove_dir_all(&store).ok();
 }
+
+/// B0 端到端：critique 测量不移动 head、state.json 位级不变、证据落盘可跨进程 join。
+#[test]
+fn b0_critique_cli_does_not_move_head_and_persists_evidence() {
+    let store = tmp_store("b0cli");
+    run(&store, &["init"]);
+    let ops = store.join("ops_stroke.json");
+    std::fs::write(
+        &ops,
+        serde_json::to_vec(&json!([
+            {"op": "add_stroke", "stroke": {
+                "id": "st_012",
+                "geometry": {"type": "bezier", "control_points": [[0.31, 0.22], [0.4, 0.5], [0.6, 0.7]], "closure": "open"},
+                "dynamics": {"speed_profile": "fast_start_slow_end", "pressure_profile": "taper",
+                              "jitter": 0.3, "breaks": [], "retrace": false, "overshoot": 0.1},
+                "brush": {"prior": "hand_v3.1", "seed": 1234},
+                "semantic_candidates": [{"role": "back_contour", "plausibility": 0.62},
+                                         {"role": "arm_contour", "plausibility": 0.38}],
+                "intent": {"tension": "taut", "economy": "high", "ambiguity": "high"},
+                "economy_cost": {"total": 1.8, "n_ctrl": 6, "arc_norm": 0.31, "curv_energy": 0.44},
+                "state": "hypothesis", "layer": "content", "z": 2, "parent": null, "provenance": {}
+            }}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let r = run(
+        &store,
+        &[
+            "apply",
+            "--ops",
+            ops.to_str().unwrap(),
+            "--actor",
+            "llm_actor",
+        ],
+    );
+    assert_eq!(r["status"], "committed");
+    let head = r["result_commit"].as_str().unwrap().to_owned();
+    let state_before = std::fs::read(store.join("state.json")).unwrap();
+
+    // critique（stub 仪器，确定性）。
+    let rep = run(&store, &["critique", "st_012", "--seed", "7"]);
+    assert!(rep["report_id"].as_str().unwrap().starts_with("cr_"));
+    assert!(rep["derived"]["ambiguity_entropy"].as_f64().is_some());
+    assert!(rep["derived"]["recognizability"].as_f64().is_some());
+    assert!(
+        !rep["caveats"].as_array().unwrap().is_empty(),
+        "B0：caveats"
+    );
+    assert_eq!(rep["commit"].as_str().unwrap(), head);
+
+    // C-07：state.json 位级不变；head 不动。
+    assert_eq!(
+        std::fs::read(store.join("state.json")).unwrap(),
+        state_before,
+        "测量不得重写内容状态"
+    );
+    let info = run(&store, &["info"]);
+    assert_eq!(info["head"].as_str().unwrap(), head);
+
+    // 证据落盘 + 跨进程 describe join（新进程 load）。
+    assert!(std::fs::read_dir(store.join("evidence")).unwrap().count() > 0);
+    let d = run(&store, &["describe", "--lod", "full"]);
+    let sv = d["strokes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "st_012")
+        .unwrap();
+    assert!(sv["measured_ambiguity"].as_f64().is_some());
+    assert!(sv["measured_recognizability"].as_f64().is_some());
+    assert_eq!(sv["evidence_status"], "measured");
+
+    // 确定性重放：同内容同 seed → 同 report_id。
+    let rep2 = run(&store, &["critique", "st_012", "--seed", "7"]);
+    assert_eq!(rep2["report_id"], rep["report_id"]);
+
+    // freeze 用 measured 证据（C-12 联测）。
+    let ops_freeze = store.join("ops_freeze.json");
+    std::fs::write(
+        &ops_freeze,
+        serde_json::to_vec(&json!([
+            {"op": "freeze", "targets": ["st_012"], "reason": "测量达标",
+             "evidence": rep["report_id"]}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let rf = run(
+        &store,
+        &[
+            "apply",
+            "--ops",
+            ops_freeze.to_str().unwrap(),
+            "--actor",
+            "llm_actor",
+        ],
+    );
+    assert_eq!(rf["status"], "committed", "measured 证据支撑 freeze: {rf}");
+
+    std::fs::remove_dir_all(&store).ok();
+}

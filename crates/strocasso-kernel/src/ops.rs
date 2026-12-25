@@ -106,6 +106,11 @@ pub enum Op {
         id: String,
         control_points: Vec<[f64; 2]>,
     },
+    /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
+    /// B1 换 add_stroke(candidate_id) 流。
+    AddStroke {
+        stroke: Box<Stroke>,
+    },
     SetPayload {
         id: String,
         payload: Value,
@@ -601,6 +606,28 @@ pub fn execute(
                     .get_mut(&StrokeId::from(id.clone()))
                     .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
                 st.geometry.control_points = control_points.clone();
+            }
+            Op::AddStroke { stroke } => {
+                if scene.strokes.contains_key(&stroke.id) {
+                    return Err(reject(
+                        format!("stroke {} exists", stroke.id),
+                        vec![json!({"op": "set_stroke_geometry", "id": stroke.id.0})],
+                    ));
+                }
+                if stroke
+                    .geometry
+                    .control_points
+                    .iter()
+                    .any(|p| !p[0].is_finite() || !p[1].is_finite())
+                {
+                    return Err(reject(
+                        "stroke control_points must be finite".to_owned(),
+                        Vec::<Value>::new(),
+                    ));
+                }
+                fx.added.push(stroke.id.0.clone());
+                fx.touched.insert(ElementId::from(stroke.id.0.clone()));
+                scene.strokes.insert(stroke.id.clone(), (**stroke).clone());
             }
             Op::SetPayload { id, payload } => {
                 let el = get_el(scene, id)?;

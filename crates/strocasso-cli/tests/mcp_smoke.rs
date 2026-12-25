@@ -150,3 +150,143 @@ fn mcp_stdio_six_tools_and_apply() {
     child.wait().ok();
     std::fs::remove_dir_all(&store).ok();
 }
+
+/// B0 MCP 端到端：critique 同步内环 + request_critique 异步 job + job 轮询；head 不动。
+#[test]
+fn b0_mcp_critique_sync_and_request_critique_job() {
+    let store = tmp_store("b0mcp");
+    let out = Command::new(env!("CARGO_BIN_EXE_strocasso"))
+        .arg("--store")
+        .arg(&store)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_strocasso"))
+        .arg("--store")
+        .arg(&store)
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let _ = rpc(
+        &mut child,
+        &mut reader,
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "b0smoke", "version": "0"}}),
+    );
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+    }
+
+    // add_stroke（B0 中性录入）。
+    let apply = rpc(
+        &mut child,
+        &mut reader,
+        2,
+        "tools/call",
+        json!({"name": "apply_ops", "arguments": {
+            "actor": "llm_actor", "intent": "线条",
+            "ops": [{"op": "add_stroke", "stroke": {
+                "id": "st_012",
+                "geometry": {"type": "bezier", "control_points": [[0.31, 0.22], [0.4, 0.5], [0.6, 0.7]], "closure": "open"},
+                "dynamics": {"speed_profile": "fast", "pressure_profile": "taper",
+                              "jitter": 0.3, "breaks": [], "retrace": false, "overshoot": 0.1},
+                "brush": {"prior": "hand_v3.1", "seed": 1234},
+                "semantic_candidates": [{"role": "back_contour", "plausibility": 0.62},
+                                         {"role": "arm_contour", "plausibility": 0.38}],
+                "intent": {"tension": "taut", "economy": "high", "ambiguity": "high"},
+                "economy_cost": {"total": 1.8, "n_ctrl": 6, "arc_norm": 0.31, "curv_energy": 0.44},
+                "state": "hypothesis", "layer": "content", "z": 2, "parent": null, "provenance": {}
+            }}]
+        }}),
+    );
+    let tx: Value =
+        serde_json::from_str(apply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(tx["status"], "committed", "apply: {apply}");
+    let head = tx["result_commit"].as_str().unwrap().to_owned();
+
+    // critique 同步内环。
+    let q = rpc(
+        &mut child,
+        &mut reader,
+        3,
+        "tools/call",
+        json!({"name": "query", "arguments": {"kind": "critique",
+            "params": {"target": "st_012", "seed": 7}}}),
+    );
+    let rep: Value =
+        serde_json::from_str(q["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        rep["derived"]["ambiguity_entropy"].as_f64().is_some(),
+        "critique: {q}"
+    );
+    assert_eq!(rep["commit"].as_str().unwrap(), head);
+
+    // request_critique 异步外环 → job。
+    let rq = rpc(
+        &mut child,
+        &mut reader,
+        4,
+        "tools/call",
+        json!({"name": "query", "arguments": {"kind": "request_critique",
+            "params": {"target": "st_012", "questions": ["闭合是否完整?"], "seed": 7}}}),
+    );
+    let rj: Value =
+        serde_json::from_str(rq["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let jid = rj["job_id"].as_str().unwrap().to_owned();
+    assert!(!jid.is_empty());
+
+    // 轮询 job 至 succeeded（stub judge 即时）。
+    let mut result = Value::Null;
+    for i in 0..50 {
+        let pj = rpc(
+            &mut child,
+            &mut reader,
+            10 + i,
+            "tools/call",
+            json!({"name": "query", "arguments": {"kind": "job", "params": {"id": jid}}}),
+        );
+        let pv: Value =
+            serde_json::from_str(pj["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        if pv["job"]["status"] == "succeeded" {
+            result = pv["result"].clone();
+            break;
+        }
+        assert_ne!(pv["job"]["status"], "failed", "job failed: {pv}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        result["answers"].as_array().unwrap().len() == 1,
+        "judged answers: {result}"
+    );
+    assert_eq!(result["method"], "judge");
+
+    // head 不动（C-07）。
+    let si = rpc(
+        &mut child,
+        &mut reader,
+        99,
+        "tools/call",
+        json!({"name": "scene_info", "arguments": {}}),
+    );
+    let siv: Value =
+        serde_json::from_str(si["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(siv["head"].as_str().unwrap(), head);
+
+    child.kill().ok();
+    child.wait().ok();
+    std::fs::remove_dir_all(&store).ok();
+}

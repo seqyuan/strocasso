@@ -280,7 +280,8 @@ impl RenderBackend for HeadlessRenderer {
         values: &BTreeMap<ElementId, Rect>,
         mode: RenderMode,
     ) -> Result<Vec<u8>, String> {
-        self.render_png(scene, values, mode).map_err(|e| e.to_string())
+        self.render_png(scene, values, mode)
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -1848,6 +1848,7 @@ dependencies = [
  "strocasso-evidence",
  "strocasso-fonts",
  "strocasso-gate",
+ "strocasso-jobs",
  "strocasso-kernel",
  "strocasso-types",
  "tokio",

@@ -891,11 +891,7 @@ use strocasso_kernel::ops::target_fingerprint;
 /// 测试替身渲染器：光栅 = 场景内容投影哈希（内容敏感、确定性；非真实 PNG）。
 struct MockRender;
 impl RenderBackend for MockRender {
-    fn computed(
-        &self,
-        _: &Scene,
-        _: &BTreeMap<ElementId, Rect>,
-    ) -> Result<Value, String> {
+    fn computed(&self, _: &Scene, _: &BTreeMap<ElementId, Rect>) -> Result<Value, String> {
         Ok(json!({}))
     }
     fn raster(
@@ -937,18 +933,33 @@ fn c07_critique_does_not_move_head() {
     let (mut k, ev) = critique_kernel();
     let head = k.head();
     let report = k
-        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .request_critique(
+            "llm_actor",
+            "st_012",
+            CriticLoop::Inner,
+            CritiqueOpts::default(),
+        )
         .unwrap();
     assert_eq!(k.head(), head, "C-07：critique 不移动 head");
     assert_eq!(report.commit, head, "report 只引用 head，不产生新 commit");
     assert!(!report.caveats.is_empty(), "B0 验收：报告带 caveats");
-    assert!(report.derived.get("ambiguity_entropy").and_then(Value::as_f64).is_some());
-    assert!(report.derived.get("recognizability").and_then(Value::as_f64).is_some());
+    assert!(report
+        .derived
+        .get("ambiguity_entropy")
+        .and_then(Value::as_f64)
+        .is_some());
+    assert!(report
+        .derived
+        .get("recognizability")
+        .and_then(Value::as_f64)
+        .is_some());
     // 并发 base 仍有效。
     k.apply_ops(
         "llm_actor",
         "后续编辑",
-        vec![op(json!({"op": "add_element", "id": "el_b", "role": "box", "at": {"x": 1, "y": 1}}))],
+        vec![op(
+            json!({"op": "add_element", "id": "el_b", "role": "box", "at": {"x": 1, "y": 1}}),
+        )],
         Some(head),
         None,
     )
@@ -963,7 +974,12 @@ fn c07_critique_does_not_move_head() {
 fn c04_critique_stale_after_content_change() {
     let (mut k, ev) = critique_kernel();
     let report = k
-        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .request_critique(
+            "llm_actor",
+            "st_012",
+            CriticLoop::Inner,
+            CritiqueOpts::default(),
+        )
         .unwrap();
     k.apply_ops(
         "llm_actor",
@@ -975,13 +991,18 @@ fn c04_critique_stale_after_content_change() {
     )
     .unwrap();
     let fp = target_fingerprint(k.scene(), "st_012").unwrap();
-    assert_eq!(ev.join("st_012", &fp).status, JoinStatus::StaleForCurrentContent);
+    assert_eq!(
+        ev.join("st_012", &fp).status,
+        JoinStatus::StaleForCurrentContent
+    );
     let err = k
         .apply_ops(
             "llm_actor",
             "冻结",
-            vec![op(json!({"op": "freeze", "targets": ["st_012"], "reason": "旧证据",
-                           "evidence": report.report_id.to_string()}))],
+            vec![op(
+                json!({"op": "freeze", "targets": ["st_012"], "reason": "旧证据",
+                           "evidence": report.report_id.to_string()}),
+            )],
             None,
             None,
         )
@@ -994,13 +1015,20 @@ fn c04_critique_stale_after_content_change() {
 fn c12_freeze_with_measured_critique() {
     let (mut k, _) = critique_kernel();
     let report = k
-        .request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
+        .request_critique(
+            "llm_actor",
+            "st_012",
+            CriticLoop::Inner,
+            CritiqueOpts::default(),
+        )
         .unwrap();
     k.apply_ops(
         "llm_actor",
         "冻结",
-        vec![op(json!({"op": "freeze", "targets": ["st_012"], "reason": "测量达标",
-                       "evidence": report.report_id.to_string()}))],
+        vec![op(
+            json!({"op": "freeze", "targets": ["st_012"], "reason": "测量达标",
+                       "evidence": report.report_id.to_string()}),
+        )],
         None,
         None,
     )
@@ -1015,9 +1043,16 @@ fn c12_freeze_with_measured_critique() {
 #[test]
 fn b0_critique_replay_deterministic_and_judged_fetch() {
     let (mut k, ev) = critique_kernel();
-    let opts = CritiqueOpts { seed: Some(7), ..Default::default() };
-    let r1 = k.request_critique("llm_actor", "st_012", CriticLoop::Inner, opts.clone()).unwrap();
-    let r2 = k.request_critique("llm_actor", "st_012", CriticLoop::Inner, opts).unwrap();
+    let opts = CritiqueOpts {
+        seed: Some(7),
+        ..Default::default()
+    };
+    let r1 = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Inner, opts.clone())
+        .unwrap();
+    let r2 = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Inner, opts)
+        .unwrap();
     assert_eq!(r1.report_id, r2.report_id, "内容寻址：同输入同报告");
     assert_eq!(r1.content_key, r2.content_key);
     // 外环 judged：fetch-only + answers 存档。
@@ -1026,10 +1061,16 @@ fn b0_critique_replay_deterministic_and_judged_fetch() {
         seed: Some(7),
         roles: None,
     };
-    let j = k.request_critique("llm_actor", "st_012", CriticLoop::Outer, jopts).unwrap();
+    let j = k
+        .request_critique("llm_actor", "st_012", CriticLoop::Outer, jopts)
+        .unwrap();
     let (entry, stored) = ev.by_report(&j.report_id).unwrap();
     assert_eq!(entry.kind, EvidenceKind::Judged);
-    assert_eq!(entry.replay_policy, ReplayPolicy::Fetch, "judged 永不重推导");
+    assert_eq!(
+        entry.replay_policy,
+        ReplayPolicy::Fetch,
+        "judged 永不重推导"
+    );
     assert_eq!(stored["answers"], j.answers);
     assert_eq!(j.answers.as_array().unwrap().len(), 1);
 }
@@ -1038,10 +1079,19 @@ fn b0_critique_replay_deterministic_and_judged_fetch() {
 #[test]
 fn b0_describe_joins_measured_metrics() {
     let (mut k, _) = critique_kernel();
-    k.request_critique("llm_actor", "st_012", CriticLoop::Inner, CritiqueOpts::default())
-        .unwrap();
+    k.request_critique(
+        "llm_actor",
+        "st_012",
+        CriticLoop::Inner,
+        CritiqueOpts::default(),
+    )
+    .unwrap();
     let d = k.describe(Lod::Full, false);
-    let sv = d.strokes.iter().find(|s| s.id == StrokeId::from("st_012")).unwrap();
+    let sv = d
+        .strokes
+        .iter()
+        .find(|s| s.id == StrokeId::from("st_012"))
+        .unwrap();
     assert!(sv.measured_ambiguity.is_some(), "多义熵 join");
     assert!(sv.measured_recognizability.is_some(), "识别度 join");
     assert_eq!(sv.evidence_status, EvidenceStatus::Measured);
@@ -1059,7 +1109,12 @@ fn b0_critique_unavailable_degrades_structurally() {
     let mut k = kernel();
     add_main(&mut k);
     let err = k
-        .request_critique("llm_actor", "el_main", CriticLoop::Inner, CritiqueOpts::default())
+        .request_critique(
+            "llm_actor",
+            "el_main",
+            CriticLoop::Inner,
+            CritiqueOpts::default(),
+        )
         .unwrap_err();
     assert!(matches!(
         err,
@@ -1069,7 +1124,12 @@ fn b0_critique_unavailable_degrades_structurally() {
     // 未知目标 → UnknownElement。
     let (mut k2, _) = critique_kernel();
     let err2 = k2
-        .request_critique("llm_actor", "st_nope", CriticLoop::Inner, CritiqueOpts::default())
+        .request_critique(
+            "llm_actor",
+            "st_nope",
+            CriticLoop::Inner,
+            CritiqueOpts::default(),
+        )
         .unwrap_err();
     assert!(matches!(err2, KernelError::UnknownElement(_)));
 }

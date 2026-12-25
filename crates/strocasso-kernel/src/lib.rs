@@ -252,8 +252,8 @@ impl Kernel {
             regions: self.target_regions(target, &values),
             caveats,
         };
-        let report_value = serde_json::to_value(&report)
-            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let report_value =
+            serde_json::to_value(&report).map_err(|e| KernelError::Unsupported(e.to_string()))?;
         let entry = EvidenceEntry::new(
             content_key,
             target,

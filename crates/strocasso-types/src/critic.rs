@@ -160,9 +160,7 @@ impl CriticBackend for StubCritic {
             .questions
             .iter()
             .enumerate()
-            .map(|(i, q)| {
-                json!({"q": q, "answer": h.0[i % 32] % 2 == 0, "stub": true})
-            })
+            .map(|(i, q)| json!({"q": q, "answer": h.0[i % 32] % 2 == 0, "stub": true}))
             .collect();
         Ok(Judgement {
             answers: json!(answers),

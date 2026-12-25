@@ -204,7 +204,8 @@ pub fn build(
                         let recog = metric("recognizability");
                         metric_sources.insert(format!("{}.ambiguity_entropy", st.id), tag.clone());
                         if recog.is_some() {
-                            metric_sources.insert(format!("{}.recognizability", st.id), tag.clone());
+                            metric_sources
+                                .insert(format!("{}.recognizability", st.id), tag.clone());
                         }
                         let es = if e.kind == EvidenceKind::Judged {
                             EvidenceStatus::Judged

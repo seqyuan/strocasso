@@ -7,10 +7,7 @@ use std::collections::BTreeMap;
 use strocasso_types::*;
 
 fn probs(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), *v))
-        .collect()
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }
 
 /// §8.3 多义熵：−Σ p·ln p / ln|roles|，归一化 [0,1]。
@@ -108,19 +105,29 @@ fn b0_judged_evidence_fetch_only_integration() {
     let key = ContentKey::from_bytes(b"k");
     assert!(
         EvidenceEntry::new(
-            key, "st_012", EvidenceKind::Judged, j.instrument.clone(), None,
-            "object://e/x", CommitId::from("cm_1"), ReplayPolicy::Recompute
+            key,
+            "st_012",
+            EvidenceKind::Judged,
+            j.instrument.clone(),
+            None,
+            "object://e/x",
+            CommitId::from("cm_1"),
+            ReplayPolicy::Recompute
         )
         .is_err(),
         "judged 永不重推导"
     );
-    assert!(
-        EvidenceEntry::new(
-            key, "st_012", EvidenceKind::Judged, j.instrument, None,
-            "object://e/x", CommitId::from("cm_1"), ReplayPolicy::Fetch
-        )
-        .is_ok()
-    );
+    assert!(EvidenceEntry::new(
+        key,
+        "st_012",
+        EvidenceKind::Judged,
+        j.instrument,
+        None,
+        "object://e/x",
+        CommitId::from("cm_1"),
+        ReplayPolicy::Fetch
+    )
+    .is_ok());
 }
 
 proptest! {

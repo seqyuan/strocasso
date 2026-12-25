@@ -2,7 +2,7 @@
 //!
 //! MCP 适配器：6 端点（apply_ops/query/branch_op/freeze/export/scene_info）。
 //! 无权威状态——Kernel 是权威（C-17）；MCP 不是唯一接口（REST/WS/CLI 同内核）。
-//! 长任务 A0 同步返回（无 Critic/diffusion）；Job 化在 A2（C-05）。
+//! 长任务：内环 critique 同步（廉价）；外环 request_critique 经 JobManager 异步（B0，ADR-0006）。
 //! 工具返回 JSON 文本；错误为结构化 JSON（含 repair_options，C-14）。
 
 use rmcp::{
@@ -13,21 +13,30 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use strocasso_evidence::InMemoryEvidence;
+use strocasso_evidence::FsEvidenceStore;
 use strocasso_fonts::StubMetrics;
 use strocasso_gate::{Gate, LocalGateStub};
+use strocasso_jobs::JobManager;
 use strocasso_kernel::{BranchOp, Kernel, Op};
-use strocasso_types::{CommitId, IdempotencyKey, Lod};
+use strocasso_types::{
+    CommitId, CriticBackend, CriticLoop, CritiqueOpts, IdempotencyKey, JobId, JobKind, Lod,
+    RenderBackend,
+};
 use tokio::sync::Mutex;
 
 pub struct ServerState {
     pub kernel: Kernel,
     pub gate: Arc<LocalGateStub>,
     pub store: PathBuf,
+    pub jobs: JobManager,
 }
 
 impl ServerState {
-    fn load(store: PathBuf) -> Result<Self, String> {
+    fn load(
+        store: PathBuf,
+        render: Option<Arc<dyn RenderBackend>>,
+        critic: Option<Arc<dyn CriticBackend>>,
+    ) -> Result<Self, String> {
         let gate = match std::fs::read(store.join("gate.json")) {
             Ok(bytes) => {
                 let v: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -35,17 +44,22 @@ impl ServerState {
             }
             Err(_) => Arc::new(LocalGateStub::new()),
         };
-        let kernel = Kernel::load(
-            &store,
-            Arc::new(StubMetrics),
-            Arc::new(InMemoryEvidence::new()),
-            gate.clone(),
-        )
-        .map_err(|e| e.to_json().to_string())?;
+        // B0：证据持久化——judged 工件跨进程重放只取回（C-10）。
+        let evidence =
+            Arc::new(FsEvidenceStore::open(store.join("evidence")).map_err(|e| e.to_string())?);
+        let mut kernel = Kernel::load(&store, Arc::new(StubMetrics), evidence, gate.clone())
+            .map_err(|e| e.to_json().to_string())?;
+        if let Some(r) = render {
+            kernel = kernel.with_render(r);
+        }
+        if let Some(c) = critic {
+            kernel = kernel.with_critic(c);
+        }
         Ok(Self {
             kernel,
             gate,
             store,
+            jobs: JobManager::new(),
         })
     }
 
@@ -118,9 +132,18 @@ pub struct EmptyParams {}
 #[tool_router(router = tool_router)]
 impl StrocassoServer {
     pub fn new(store: PathBuf) -> Result<Self, String> {
+        Self::with_backends(store, None, None)
+    }
+
+    /// B0：组合根注入 Render/Critic 后端（mcp ✗→ render 铁律：装配在 cli）。
+    pub fn with_backends(
+        store: PathBuf,
+        render: Option<Arc<dyn RenderBackend>>,
+        critic: Option<Arc<dyn CriticBackend>>,
+    ) -> Result<Self, String> {
         Ok(Self {
             tool_router: Self::tool_router(),
-            state: Arc::new(Mutex::new(ServerState::load(store)?)),
+            state: Arc::new(Mutex::new(ServerState::load(store, render, critic)?)),
         })
     }
 
@@ -162,10 +185,10 @@ impl StrocassoServer {
         }
     }
 
-    /// 查询：describe 由 Kernel 单源服务（C-03）。
+    /// 查询：describe 由 Kernel 单源服务（C-03）；critique 测量不移动 head（C-07）。
     #[tool(
         name = "query",
-        description = "Query kinds: describe{lod,include_computed} | what_is_at{x_norm,y_norm} | explain_constraint{id} | list_unresolved | resolve{text} | diff_commits{a,b} | scene_info. Structural queries never block on render/evidence."
+        description = "Query kinds: describe{lod,include_computed} | what_is_at{x_norm,y_norm} | explain_constraint{id} | list_unresolved | resolve{text} | diff_commits{a,b} | scene_info | critique{target,loop?,questions?,seed?,roles?} (sync inner) | request_critique{target,loop?,questions?} (async job) | job{id}. Structural queries never block on render/evidence."
     )]
     pub async fn query(&self, Parameters(p): Parameters<QueryParams>) -> Result<String, String> {
         let mut s = self.state.lock().await;
@@ -245,11 +268,52 @@ impl StrocassoServer {
                     .map_err(|e| e.to_json().to_string())?
             }
             "scene_info" => s.kernel.scene_info(),
-            "render" | "critique" | "propose_strokes" | "job" => {
+            "critique" => {
+                let (target, loop_kind, opts, actor) =
+                    parse_critique(&p.params, CriticLoop::Inner)?;
+                let report = s
+                    .kernel
+                    .request_critique(&actor, &target, loop_kind, opts)
+                    .map_err(|e| e.to_json().to_string())?;
+                // C-07：state.json 不重写；证据已经 FsEvidenceStore 落盘。
+                serde_json::to_value(report).unwrap()
+            }
+            "request_critique" => {
+                let (target, loop_kind, opts, actor) =
+                    parse_critique(&p.params, CriticLoop::Outer)?;
+                let idem = format!(
+                    "critique:{target}:{}:{:?}:{}",
+                    if loop_kind == CriticLoop::Outer {
+                        "outer"
+                    } else {
+                        "inner"
+                    },
+                    opts.seed,
+                    opts.questions.join("|")
+                );
+                let state = self.state.clone();
+                let jobs = s.jobs.clone();
+                let jid = jobs
+                    .spawn(JobKind::Critique, Some(idem), async move {
+                        let mut st = state.lock().await;
+                        let report = st
+                            .kernel
+                            .request_critique(&actor, &target, loop_kind, opts)
+                            .map_err(|e| e.to_json().to_string())?;
+                        Ok(serde_json::to_value(report).unwrap())
+                    })
+                    .await;
+                json!({"job_id": jid, "kind": "critique", "poll": {"kind": "job", "params": {"id": jid}}})
+            }
+            "job" => {
+                let id = JobId::from(p.params.get("id").and_then(Value::as_str).unwrap_or(""));
+                json!({"job": s.jobs.status(&id).await, "result": s.jobs.result(&id).await})
+            }
+            "render" | "propose_strokes" => {
                 return Err(json!({
                     "error": "not_available_in_A0",
                     "kind": p.kind,
-                    "hint": "render via CLI; critique/propose_strokes/jobs land in A2/Track B"
+                    "hint": "render via CLI; propose_strokes lands in B1"
                 })
                 .to_string());
             }
@@ -353,8 +417,53 @@ impl rmcp::ServerHandler for StrocassoServer {}
 
 /// stdio 服务（形态 A：agent 经 MCP 接入）。
 pub async fn serve_stdio(store: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let server = StrocassoServer::new(store)?;
+    serve_stdio_with_backends(store, None, None).await
+}
+
+/// B0：组合根（cli）注入后端；mcp ✗→ render（铁律）。
+pub async fn serve_stdio_with_backends(
+    store: PathBuf,
+    render: Option<Arc<dyn RenderBackend>>,
+    critic: Option<Arc<dyn CriticBackend>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = StrocassoServer::with_backends(store, render, critic)?;
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+/// critique 参数解析（critique/request_critique 共用）。
+fn parse_critique(
+    params: &Value,
+    default_loop: CriticLoop,
+) -> Result<(String, CriticLoop, CritiqueOpts, String), String> {
+    let target = params
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or_else(|| json!({"error": "critique requires target"}).to_string())?
+        .to_owned();
+    let loop_kind = match params.get("loop").and_then(Value::as_str) {
+        Some("outer") => CriticLoop::Outer,
+        Some("inner") => CriticLoop::Inner,
+        _ => default_loop,
+    };
+    let str_arr = |key: &str| -> Option<Vec<String>> {
+        params.get(key).and_then(Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+    };
+    let opts = CritiqueOpts {
+        questions: str_arr("questions").unwrap_or_default(),
+        seed: params.get("seed").and_then(Value::as_u64),
+        roles: str_arr("roles"),
+    };
+    let actor = params
+        .get("actor")
+        .and_then(Value::as_str)
+        .unwrap_or("mcp_agent")
+        .to_owned();
+    Ok((target, loop_kind, opts, actor))
 }

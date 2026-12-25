@@ -5,6 +5,8 @@
 //! A2：变更型 job（C-05）——worker 异步产出 ops，完成时经 kernel 三分支验证；
 //! 产物无论提交与否均存档于 job 结果。
 
+pub mod sidecar;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
