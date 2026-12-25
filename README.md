@@ -1,5 +1,9 @@
 # Strocasso
 
+[![CI](https://github.com/seqyuan/strocasso/actions/workflows/ci.yml/badge.svg)](https://github.com/seqyuan/strocasso/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/seqyuan/strocasso)](https://github.com/seqyuan/strocasso/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
+
 面向 LLM/agent 的可操控构图系统：**带语义的约束事务状态机；渲染是查询函数，感知是证据函数。**
 
 > **核心假设已实证**（A0.5）：盲 actor 仅凭结构化描述修复布局错误成功率 **96.7%**，零误判，描述信息增益 **+21.1pp**；比直写 SVG 基线高 30pp。视觉通道仅 +3.3pp——actor 可以盲，系统不盲。
