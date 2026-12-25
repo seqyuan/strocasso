@@ -373,6 +373,8 @@ mod tests {
                     payload: serde_json::Value::Null,
                     constraints: vec![],
                     state: strocasso_types::ElementState::Resolved,
+                    generated_from: None,
+                    detached: false,
                     provenance: Default::default(),
                 },
             );

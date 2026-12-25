@@ -322,6 +322,18 @@
             "type": "string"
           }
         },
+        "detached": {
+          "default": false,
+          "type": "boolean"
+        },
+        "generated_from": {
+          "description": "C-11：图表展开生成元素的来源；用户编辑后标 detached，再生成时幸存。",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },

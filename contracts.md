@@ -116,9 +116,10 @@ UI 拖拽一次手势 = 一个 commit；拖拽期间 WS 预览非权威。
 
 ## F. 图表与语义
 
-### C-11 图表展开与 detached `[R]`
+### C-11 图表展开与 detached `[G]`
 chart_spec 提交时展开为真实元素（`generated_from`）；再生成前检查约束引用；detached 元素保留其约束并幸存；被覆盖元素若有外部约束 → 转 placeholder 或 warning，**不静默删除**。
-- 测试：`kernel::c11_chart_detached_survives_regen`（A1a）
+- 语义细则：直接操作（style/role/move/resize/anchor）标 detached；约束引用不算编辑，走外部约束→placeholder 路径。再生成跳过被幸存元素占用的 ID。
+- 测试：`kernel::c11_chart_detached_survives_regen`（绿）；`a1a_composite_chart_layout` / `a1a_lod_collapses_chart_internals` / `a1a_addressing_roundtrip`（绿）
 
 ---
 
@@ -148,7 +149,7 @@ types  ✗→ 任何内部 crate
 | C-08 | c08_approval_state_machine / gate::c08_lifecycle / kernel::c08_gate_lifecycle | — | A0 ✅ |
 | C-09 | 架构约束 | — | 持续 |
 | C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay | 跨平台 replay gate | A0 |
-| C-11 | — | c11_chart_detached_survives_regen | A1a |
+| C-11 | kernel::c11_chart_detached_survives_regen / a1a_composite_chart_layout | — | A1a ✅ |
 | C-12 | kernel::c12_declared_only_cannot_freeze | — | A0 ✅ |
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |
 | C-14 | solver::c14_* / kernel::c14_rejection_has_repair_options | — | A0 ✅ |

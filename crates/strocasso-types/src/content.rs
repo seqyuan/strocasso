@@ -122,6 +122,11 @@ pub struct Element {
     pub payload: Value,
     pub constraints: Vec<ConstraintId>,
     pub state: ElementState,
+    /// C-11：图表展开生成元素的来源；用户编辑后标 detached，再生成时幸存。
+    #[serde(default)]
+    pub generated_from: Option<ElementId>,
+    #[serde(default)]
+    pub detached: bool,
     pub provenance: Provenance,
 }
 

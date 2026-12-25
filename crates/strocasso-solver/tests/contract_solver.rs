@@ -20,6 +20,8 @@ fn el(id: &str) -> Element {
         payload: serde_json::Value::Null,
         constraints: vec![],
         state: ElementState::Resolved,
+        generated_from: None,
+        detached: false,
         provenance: Provenance::default(),
     }
 }

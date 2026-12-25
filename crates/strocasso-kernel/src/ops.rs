@@ -104,6 +104,13 @@ pub enum Op {
         id: String,
         control_points: Vec<[f64; 2]>,
     },
+    SetPayload {
+        id: String,
+        payload: Value,
+    },
+    Ungroup {
+        id: String,
+    },
     Group {
         id: Option<String>,
         ids: Vec<String>,
@@ -160,6 +167,15 @@ fn reject(explanation: impl Into<String>, repairs: Vec<Value>) -> KernelError {
         explanation: explanation.into(),
         conflicts: vec![],
         repair_options: repairs,
+    }
+}
+
+/// C-11：用户编辑生成元素 → 标 detached，再生成时幸存。
+fn mark_detached(scene: &mut Scene, id: &str) {
+    if let Some(el) = scene.elements.get_mut(&ElementId::from(id)) {
+        if el.generated_from.is_some() {
+            el.detached = true;
+        }
     }
 }
 
@@ -228,6 +244,8 @@ pub fn execute(
                         payload,
                         constraints: vec![],
                         state: ElementState::Hypothesis,
+                        generated_from: None,
+                        detached: false,
                         provenance: Provenance {
                             actor: ctx.actor.into(),
                             ..Default::default()
@@ -314,6 +332,7 @@ pub fn execute(
                     }
                 }
                 scene.elements.remove(&eid);
+                crate::chart::cascade_remove(scene, &eid);
                 // 清理引用该元素的约束（不静默：记入 diff.removed）。
                 let dangling: Vec<ConstraintId> = scene
                     .constraints
@@ -336,6 +355,7 @@ pub fn execute(
                 params,
                 priority,
             } => {
+                // 约束引用不算"用户编辑"：外部约束引用的生成元素在再生成时走 placeholder 路径（C-11）。
                 let cid = id.clone().unwrap_or_else(|| next_id(scene, "c_"));
                 let mut p = params.clone().unwrap_or(json!({}));
                 let mut k = kind.clone();
@@ -378,6 +398,7 @@ pub fn execute(
                 scene.constraints.remove(&ConstraintId::from(id.clone()));
             }
             Op::Anchor { id, anchored } => {
+                mark_detached(scene, id);
                 let eid = ElementId::from(id.clone());
                 if !scene.elements.contains_key(&eid) {
                     return Err(KernelError::UnknownElement(id.clone()));
@@ -389,6 +410,7 @@ pub fn execute(
                 }
             }
             Op::Resize { id, w, h } => {
+                mark_detached(scene, id);
                 if !scene.elements.contains_key(&ElementId::from(id.clone())) {
                     return Err(KernelError::UnknownElement(id.clone()));
                 }
@@ -430,6 +452,7 @@ pub fn execute(
                 fx.touched.insert(ElementId::from(id.clone()));
             }
             Op::Move { id, dx, dy } => {
+                mark_detached(scene, id);
                 let eid = ElementId::from(id.clone());
                 let cur = ctx.values.get(&eid).copied().unwrap_or_default();
                 let nx = cur.x + dx.unwrap_or(0.0);
@@ -466,6 +489,7 @@ pub fn execute(
                 fx.touched.insert(eid);
             }
             Op::SetStyle { id, style } => {
+                mark_detached(scene, id);
                 let el = get_el(scene, id)?;
                 if let Value::Object(m) = style {
                     for (k, v) in m {
@@ -479,6 +503,7 @@ pub fn execute(
                 role,
                 description,
             } => {
+                mark_detached(scene, id);
                 let el = get_el(scene, id)?;
                 el.semantic_role = role.clone();
                 el.role_description = description.clone();
@@ -501,6 +526,8 @@ pub fn execute(
                         payload: json!({"hint": hint}),
                         constraints: vec![],
                         state: ElementState::Placeholder,
+                        generated_from: None,
+                        detached: false,
                         provenance: Provenance {
                             actor: ctx.actor.into(),
                             ..Default::default()
@@ -571,6 +598,36 @@ pub fn execute(
                     .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
                 st.geometry.control_points = control_points.clone();
             }
+            Op::SetPayload { id, payload } => {
+                let el = get_el(scene, id)?;
+                el.payload = payload.clone();
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::Ungroup { id } => {
+                let gid = ElementId::from(id.clone());
+                let g = scene
+                    .elements
+                    .get(&gid)
+                    .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
+                if g.kind != ElementType::Group {
+                    return Err(reject(format!("{id} is not a group"), vec![]));
+                }
+                let parent = g.parent.clone();
+                let members: Vec<ElementId> = scene
+                    .elements
+                    .values()
+                    .filter(|e| e.parent.as_ref() == Some(&gid))
+                    .map(|e| e.id.clone())
+                    .collect();
+                for m in members {
+                    if let Some(el) = scene.elements.get_mut(&m) {
+                        el.parent = parent.clone();
+                    }
+                    fx.touched.insert(m);
+                }
+                scene.elements.remove(&gid);
+                fx.removed.push(id.clone());
+            }
             Op::Group { id, ids, role } => {
                 let gid = id.clone().unwrap_or_else(|| next_id(scene, "el_"));
                 scene.elements.insert(
@@ -588,6 +645,8 @@ pub fn execute(
                         payload: Value::Null,
                         constraints: vec![],
                         state: ElementState::Resolved,
+                        generated_from: None,
+                        detached: false,
                         provenance: Provenance {
                             actor: ctx.actor.into(),
                             ..Default::default()

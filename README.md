@@ -15,7 +15,8 @@
 | A0 形态 A：solver / fonts / evidence / gate / kernel（10 行为契约绿） | ✅ 完成 |
 | A0 形态 A：render / cli / mcp（A0 冒烟 + MCP 端到端绿） | ✅ 完成 |
 | A0.5 盲回路证伪：T1=96.7% 增益+21.1pp，判定通过 | ✅ 完成 |
-| A1a 内核深化（场景图/索引/寻址/图表展开/LOD） | ⬜ 准入 |
+| A1a 内核深化（场景图/索引/寻址/图表展开/LOD，C-11 绿） | ✅ 完成 |
+| A1b 接口按需（REST/WS/Canvas/Job） | ⬜ |
 | A1a 内核深化 / A1b 接口按需 | ⬜ |
 
 ## 快速开始

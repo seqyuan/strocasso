@@ -484,17 +484,191 @@ fn resize_replaces_size_constraint() {
     assert_eq!(b[3], 50.0, "未指定分量保留");
 }
 
+/// C-11：图表展开 + detached 幸存 + 外部约束转 placeholder（A1a 转绿）。
+#[test]
+fn c11_chart_detached_survives_regen() {
+    let mut k = kernel();
+    let spec = json!({"chart_spec": {
+        "data": {"values": [{"c": "a", "v": 10}, {"c": "b", "v": 20}, {"c": "c", "v": 30}]},
+        "mark": "bar",
+        "encoding": {"x": {"field": "c"}, "y": {"field": "v"}}
+    }});
+    k.apply_ops("llm_actor", "图表", vec![
+        op(json!({"op": "add_element", "id": "el_chart", "role": "chart", "type": "chart",
+                  "size": {"w": 600, "h": 400}, "at": {"x": 300, "y": 100}})),
+        op(json!({"op": "set_payload", "id": "el_chart", "payload": spec})),
+        op(json!({"op": "add_element", "id": "el_ref", "role": "ref", "at": {"x": 50, "y": 50}, "size": {"w": 40, "h": 40}})),
+    ], None, None).unwrap();
+
+    // 展开：生成子元素可寻址。
+    assert!(k
+        .scene()
+        .elements
+        .contains_key(&ElementId::from("el_chart_bar_0")));
+    assert!(k
+        .scene()
+        .elements
+        .contains_key(&ElementId::from("el_chart_bar_2")));
+    assert!(k
+        .scene()
+        .elements
+        .contains_key(&ElementId::from("el_chart_xtick_0")));
+    assert_eq!(
+        k.scene().elements[&ElementId::from("el_chart_bar_0")].generated_from,
+        Some(ElementId::from("el_chart"))
+    );
+    assert_eq!(k.resolve("bar").len(), 3);
+    assert!(k.children_of(&ElementId::from("el_chart")).len() >= 10);
+
+    // 用户编辑 bar_0 → detached；bar_1 加外部约束。
+    k.apply_ops("user", "编辑", vec![
+        op(json!({"op": "set_style", "id": "el_chart_bar_0", "style": {"fill": "#ff0000"}})),
+        op(json!({"op": "set_constraint", "id": "c_ext", "subject": "el_chart_bar_1", "type": "align_top", "object": "el_ref", "priority": "strong"})),
+    ], None, None).unwrap();
+    assert!(k.scene().elements[&ElementId::from("el_chart_bar_0")].detached);
+
+    // 改数据 → 再生成。
+    let spec2 = json!({"chart_spec": {
+        "data": {"values": [{"c": "a", "v": 50}, {"c": "b", "v": 60}]},
+        "mark": "bar",
+        "encoding": {"x": {"field": "c"}, "y": {"field": "v"}}
+    }});
+    let r = k
+        .apply_ops(
+            "llm_actor",
+            "改数据",
+            vec![op(
+                json!({"op": "set_payload", "id": "el_chart", "payload": spec2}),
+            )],
+            None,
+            None,
+        )
+        .unwrap();
+
+    // detached bar_0 幸存，样式保留。
+    let b0 = &k.scene().elements[&ElementId::from("el_chart_bar_0")];
+    assert!(b0.detached);
+    assert_eq!(b0.style_resolved["fill"], json!("#ff0000"));
+    // bar_1 有外部约束 → placeholder + warning，不静默删除。
+    let b1 = &k.scene().elements[&ElementId::from("el_chart_bar_1")];
+    assert_eq!(b1.state, ElementState::Placeholder);
+    assert!(k
+        .scene()
+        .constraints
+        .contains_key(&ConstraintId::from("c_ext")));
+    assert!(r.warnings.iter().any(|w| w.contains("placeholder")));
+    // bar_2 无外部约束 → 被再生成移除。
+    assert!(!k
+        .scene()
+        .elements
+        .contains_key(&ElementId::from("el_chart_bar_2")));
+}
+
+/// A1a：双向寻址闭环 resolve → what_is_at → elements_in_region。
+#[test]
+fn a1a_addressing_roundtrip() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let ids = k.resolve("main_plot");
+    assert_eq!(ids, vec![ElementId::from("el_main")]);
+    // 主图中心 (180+420)/1200=0.5, (120+280)/800=0.5
+    assert_eq!(k.what_is_at(0.5, 0.5), Some(ElementId::from("el_main")));
+    let in_region = k.elements_in_region([0.4, 0.4, 0.2, 0.2]);
+    assert!(in_region.contains(&ElementId::from("el_main")));
+    assert!(k.elements_in_region([0.0, 0.0, 0.05, 0.05]).is_empty());
+}
+
+/// A1a：LOD 折叠图表内部。
+#[test]
+fn a1a_lod_collapses_chart_internals() {
+    let mut k = kernel();
+    let spec = json!({"chart_spec": {
+        "data": {"values": [{"c": "a", "v": 10}]},
+        "mark": "bar", "encoding": {"x": {"field": "c"}, "y": {"field": "v"}}
+    }});
+    k.apply_ops("llm_actor", "t", vec![
+        op(json!({"op": "add_element", "id": "el_chart", "role": "chart", "type": "chart", "size": {"w": 600, "h": 400}, "at": {"x": 300, "y": 100}})),
+        op(json!({"op": "set_payload", "id": "el_chart", "payload": spec})),
+    ], None, None).unwrap();
+    let rel = k.describe(Lod::Relations, false);
+    assert!(
+        rel.elements.iter().all(|e| e.id.0 != "el_chart_bar_0"),
+        "relations 级折叠图表内部"
+    );
+    assert!(rel.elements.iter().any(|e| e.id.0 == "el_chart"));
+    let full = k.describe(Lod::Full, false);
+    assert!(
+        full.elements.iter().any(|e| e.id.0 == "el_chart_bar_0"),
+        "full 级展开"
+    );
+}
+
+/// A0.5 E4 失败模式改进：欠约束提示。
+#[test]
+fn a1a_underdetermined_hints() {
+    let mut k = kernel();
+    let r = k
+        .apply_ops(
+            "llm_actor",
+            "t",
+            vec![op(
+                json!({"op": "add_element", "id": "el_free", "role": "box"}),
+            )],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(!r.solver_facts.underdetermined.is_empty());
+    assert!(
+        r.hints.iter().any(|h| h.contains("弱优先级")),
+        "E4 引导提示"
+    );
+}
+
+/// A1a 验收：复合图表（chart + legend + title）可完成且内部可寻址。
+#[test]
+fn a1a_composite_chart_layout() {
+    let mut k = kernel();
+    let spec = json!({"chart_spec": {
+        "data": {"values": [{"c": "a", "v": 10}, {"c": "b", "v": 25}, {"c": "c", "v": 15}]},
+        "mark": "bar", "encoding": {"x": {"field": "c"}, "y": {"field": "v"}}
+    }});
+    let r = k.apply_ops("llm_actor", "复合图表", vec![
+        op(json!({"op": "add_element", "id": "el_chart", "role": "main_plot", "type": "chart",
+                  "size": {"w": "60%canvas.w", "h": "60%canvas.h"}, "at": {"x": 300, "y": 180}})),
+        op(json!({"op": "set_payload", "id": "el_chart", "payload": spec})),
+        op(json!({"op": "add_element", "id": "el_legend", "role": "legend", "size": {"w": 150, "h": 200}})),
+        op(json!({"op": "set_constraint", "subject": "el_legend", "type": "left_of", "object": "el_chart",
+                  "params": {"gap": 12, "align": "top"}, "priority": "required"})),
+        op(json!({"op": "add_element", "id": "el_title", "role": "title", "type": "text", "text": "季度销量", "fit_content": true})),
+        op(json!({"op": "set_constraint", "subject": "el_title", "type": "above", "object": "el_chart",
+                  "params": {"gap": 10, "align": "left"}, "priority": "required"})),
+    ], None, None).unwrap();
+    assert!(r.solver_facts.violated.is_empty(), "复合图表约束全满足");
+    let d = k.describe(Lod::Full, false);
+    let chart = d.elements.iter().find(|e| e.id.0 == "el_chart").unwrap();
+    let legend = d.elements.iter().find(|e| e.id.0 == "el_legend").unwrap();
+    assert!(legend.bbox_px[0] + legend.bbox_px[2] <= chart.bbox_px[0] + 1.0);
+    // 图表内部可寻址：resolve bar → 3 条；what_is_at 命中 bar。
+    assert_eq!(k.resolve("bar").len(), 3);
+    let bar0 = d
+        .elements
+        .iter()
+        .find(|e| e.id.0 == "el_chart_bar_0")
+        .unwrap();
+    let cx = (bar0.bbox_px[0] + bar0.bbox_px[2] / 2.0) / 1200.0;
+    let cy = (bar0.bbox_px[1] + bar0.bbox_px[3] / 2.0) / 800.0;
+    assert_eq!(
+        k.what_is_at(cx, cy),
+        Some(ElementId::from("el_chart_bar_0"))
+    );
+}
+
 // ---- 后续里程碑（保持 ignored，ADR-0004）----
 
 #[test]
 #[ignore = "A2: C-05 变更型 job 三分支未实现"]
 fn c05_mutation_job_three_branches() {
-    todo!()
-}
-
-#[test]
-#[ignore = "A1a: C-11 图表 detached 未实现"]
-fn c11_chart_detached_survives_regen() {
     todo!()
 }
 

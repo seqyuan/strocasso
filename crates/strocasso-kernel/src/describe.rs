@@ -63,6 +63,7 @@ pub fn build(
     evidence: &dyn EvidenceStore,
     touched: &BTreeSet<ElementId>,
     commit: CommitId,
+    region: Option<Rect>,
 ) -> VisualDescription {
     let mut warnings = Vec::new();
 
@@ -97,6 +98,16 @@ pub fn build(
     let elements: Vec<ElementView> = scene
         .elements
         .iter()
+        // A1a LOD：非 full 级折叠图表内部（只显示 chart 容器）。
+        .filter(|(_, el)| lod == Lod::Full || el.generated_from.is_none())
+        .filter(|(id, _)| match region {
+            Some(r) => outcome
+                .values
+                .get(id)
+                .map(|b| b.x < r.x + r.w && r.x < b.x + b.w && b.y < r.y + r.h && r.y < b.y + b.h)
+                .unwrap_or(false),
+            None => true,
+        })
         .map(|(id, el)| {
             let rect = outcome.values.get(id).copied().unwrap_or_default();
             let (bn, bp) = match lod {

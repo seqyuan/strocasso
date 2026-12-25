@@ -6,9 +6,11 @@
 //! A0 求解器集成（solver_rules_v1）：每事务重建求解器 + 注入上次解为 stay 目标，
 //! 保证跨事务稳定性；增量 live solver 是 A2 优化。重建按 ID 升序 → 确定性。
 
+pub mod chart;
 pub mod dag;
 pub mod describe;
 pub mod error;
+pub mod index;
 pub mod ops;
 
 pub use describe::RenderBackend;
@@ -35,6 +37,10 @@ pub struct TxResult {
     pub diff: Diff,
     pub solver_facts: SolverFacts,
     pub affected_regions: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub hints: Vec<String>,
     /// 幂等重放时附当前 head，客户端决定是否重规划（C-06）。
     pub current_head: Option<CommitId>,
 }
@@ -73,6 +79,8 @@ pub struct Kernel {
     last_outcome: Option<SolveOutcome>,
     touched: BTreeSet<ElementId>,
     tx_counter: u64,
+    index: Option<index::SpatialIndex>,
+    expansions: BTreeMap<ElementId, chart::ExpansionRec>,
 }
 
 impl Kernel {
@@ -96,6 +104,8 @@ impl Kernel {
             last_outcome: None,
             touched: BTreeSet::new(),
             tx_counter: 0,
+            index: None,
+            expansions: BTreeMap::new(),
         };
         k.scene.head = Some(head);
         k
@@ -203,20 +213,39 @@ impl Kernel {
         };
         let fx: Effects = execute(&mut working, &mut working_anchors, &ops, &ctx)?;
         // 求解（重建 + 注入上次解）。
-        let outcome = self
+        let mut outcome = self
             .solve_scene(&working, &working_anchors, &values)
-            .map_err(|e| match e {
-                SolveError::Conflict {
-                    conflicts,
-                    explanation,
-                    repair_options,
-                } => KernelError::Rejected {
-                    explanation,
-                    conflicts: conflicts.iter().map(|c| json!(c)).collect(),
-                    repair_options,
-                },
-                other => KernelError::Solver(other),
-            })?;
+            .map_err(map_solve_err)?;
+        // A1a：图表展开（两阶段求解；再生成检查约束引用，C-11）。
+        let mut warnings: Vec<String> = Vec::new();
+        let chart_ids: Vec<ElementId> = working
+            .elements
+            .values()
+            .filter(|e| e.kind == ElementType::Chart)
+            .map(|e| e.id.clone())
+            .collect();
+        let mut expanded = false;
+        for cid in chart_ids {
+            let bbox = outcome.values.get(&cid).copied().unwrap_or_default();
+            let rec = self.expansions.get(&cid).cloned();
+            let (changed, mut w) =
+                chart::sync_chart(&mut working, &cid, &bbox, rec.as_ref(), self.fonts.as_ref());
+            warnings.append(&mut w);
+            if changed {
+                expanded = true;
+                if let Some(h) = working.elements.get(&cid).and_then(chart::chart_spec_hash) {
+                    self.expansions
+                        .insert(cid.clone(), chart::ExpansionRec { spec_hash: h, bbox });
+                }
+            }
+        }
+        self.expansions
+            .retain(|id, _| working.elements.contains_key(id));
+        if expanded {
+            outcome = self
+                .solve_scene(&working, &working_anchors, &outcome.values)
+                .map_err(map_solve_err)?;
+        }
         // 提交（head CAS）。
         self.tx_counter += 1;
         let tx_id = TxId::from(format!("tx_{:04}", self.tx_counter));
@@ -234,7 +263,15 @@ impl Kernel {
         self.anchors = working_anchors;
         self.touched = fx.touched.clone();
         self.last_outcome = Some(outcome.clone());
+        self.rebuild_index();
 
+        let mut hints = Vec::new();
+        if !outcome.underdetermined.is_empty() {
+            hints.push(format!(
+                "underdetermined [{}]: 用弱优先级 absolute/relative 约束补自由度，避免与既有 required 关系冲突",
+                outcome.underdetermined.join(", ")
+            ));
+        }
         let moved_by_solver: Vec<String> = outcome
             .changed
             .iter()
@@ -275,6 +312,8 @@ impl Kernel {
                 moved_by_solver,
             },
             affected_regions,
+            warnings,
+            hints,
             current_head: None,
         };
         if let Some(k) = idem {
@@ -296,6 +335,7 @@ impl Kernel {
             statuses: BTreeMap::new(),
             violated: vec![],
         });
+        self.rebuild_index();
         describe::build(
             &self.scene,
             &outcome,
@@ -305,26 +345,101 @@ impl Kernel {
             self.evidence.as_ref(),
             &self.touched,
             self.head(),
+            None,
         )
+    }
+
+    /// 区域过滤描述（派生索引服务，C-17）。
+    pub fn describe_region(
+        &mut self,
+        lod: Lod,
+        include_computed: bool,
+        region_norm: [f64; 4],
+    ) -> VisualDescription {
+        let c = &self.scene.canvas;
+        let region = Rect {
+            x: region_norm[0] * c.w,
+            y: region_norm[1] * c.h,
+            w: region_norm[2] * c.w,
+            h: region_norm[3] * c.h,
+        };
+        let d = self.describe(lod, include_computed);
+        let mut d2 = d.clone();
+        d2.elements.retain(|e| {
+            let [x, y, w, h] = e.bbox_px;
+            let r = Rect { x, y, w, h };
+            r.x < region.x + region.w
+                && region.x < r.x + r.w
+                && r.y < region.y + region.h
+                && region.y < r.y + r.h
+        });
+        d2
+    }
+
+    /// 双向寻址：视觉区域 → 元素（索引）。
+    pub fn elements_in_region(&mut self, region_norm: [f64; 4]) -> Vec<ElementId> {
+        self.describe(Lod::Full, false);
+        let c = &self.scene.canvas;
+        let r = Rect {
+            x: region_norm[0] * c.w,
+            y: region_norm[1] * c.h,
+            w: region_norm[2] * c.w,
+            h: region_norm[3] * c.h,
+        };
+        match &self.index {
+            Some(idx) => idx.rect_query(&r),
+            None => vec![],
+        }
+    }
+
+    /// 场景图遍历：子元素。
+    pub fn children_of(&self, id: &ElementId) -> Vec<ElementId> {
+        self.scene
+            .elements
+            .values()
+            .filter(|e| e.parent.as_ref() == Some(id))
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    fn rebuild_index(&mut self) {
+        if let Some(o) = &self.last_outcome {
+            let entries: Vec<(ElementId, Rect)> =
+                o.values.iter().map(|(i, r)| (i.clone(), *r)).collect();
+            let c = &self.scene.canvas;
+            let bounds = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: c.w,
+                h: c.h,
+            };
+            self.index = Some(index::SpatialIndex::build(&entries, bounds));
+        }
     }
 
     /// C-17：缓存不是权威——丢弃后从 DAG 状态重建，描述一致。
     pub fn rebuild_cache(&mut self) {
         self.last_outcome = None;
+        self.index = None;
     }
 
     pub fn what_is_at(&mut self, x_norm: f64, y_norm: f64) -> Option<ElementId> {
-        let d = self.describe(Lod::Full, false);
+        self.describe(Lod::Full, false); // 确保求解+索引
         let x = x_norm * self.scene.canvas.w;
         let y = y_norm * self.scene.canvas.h;
-        d.elements
-            .iter()
-            .filter(|e| {
-                let [bx, by, bw, bh] = e.bbox_px;
-                x >= bx && x <= bx + bw && y >= by && y <= by + bh && e.visibility == "visible"
+        let ids = match &self.index {
+            Some(idx) => idx.point(x, y),
+            None => vec![],
+        };
+        ids.into_iter()
+            .filter(|id| {
+                self.scene
+                    .elements
+                    .get(id)
+                    .map(|e| e.state != ElementState::Deprecated)
+                    .unwrap_or(false)
             })
-            .max_by_key(|e| e.z)
-            .map(|e| e.id.clone())
+            .max_by_key(|id| self.scene.elements.get(id).map(|e| e.z).unwrap_or(0))
     }
 
     pub fn resolve(&self, text: &str) -> Vec<ElementId> {
@@ -484,6 +599,7 @@ impl Kernel {
             tx_counter: u64,
             touched: BTreeSet<ElementId>,
             values: BTreeMap<ElementId, Rect>,
+            expansions: BTreeMap<ElementId, chart::ExpansionRec>,
         }
         let p = Persisted {
             scene: self.scene.clone(),
@@ -493,6 +609,7 @@ impl Kernel {
             tx_counter: self.tx_counter,
             touched: self.touched.clone(),
             values: self.seed_values(),
+            expansions: self.expansions.clone(),
         };
         std::fs::create_dir_all(dir).map_err(|e| KernelError::Unsupported(e.to_string()))?;
         let bytes =
@@ -519,6 +636,7 @@ impl Kernel {
             tx_counter: u64,
             touched: BTreeSet<ElementId>,
             values: BTreeMap<ElementId, Rect>,
+            expansions: BTreeMap<ElementId, chart::ExpansionRec>,
         }
         let bytes = std::fs::read(dir.join("state.json"))
             .map_err(|e| KernelError::Unsupported(e.to_string()))?;
@@ -536,11 +654,28 @@ impl Kernel {
             last_outcome: None,
             touched: p.touched,
             tx_counter: p.tx_counter,
+            index: None,
+            expansions: p.expansions,
         };
         // 跨进程稳定性：以持久化的上次解为 stay 基准重建。
         k.last_outcome = k
             .solve_scene(&k.scene.clone(), &k.anchors.clone(), &p.values)
             .ok();
         Ok(k)
+    }
+}
+
+fn map_solve_err(e: SolveError) -> KernelError {
+    match e {
+        SolveError::Conflict {
+            conflicts,
+            explanation,
+            repair_options,
+        } => KernelError::Rejected {
+            explanation,
+            conflicts: conflicts.iter().map(|c| json!(c)).collect(),
+            repair_options,
+        },
+        other => KernelError::Solver(other),
     }
 }

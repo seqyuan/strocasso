@@ -186,7 +186,33 @@ impl StrocassoServer {
                     .get("include_computed")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                serde_json::to_value(s.kernel.describe(lod, ic)).unwrap()
+                let d = match p.params.get("region").and_then(Value::as_array) {
+                    Some(a) if a.len() == 4 => {
+                        let r: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                        s.kernel.describe_region(lod, ic, [r[0], r[1], r[2], r[3]])
+                    }
+                    _ => s.kernel.describe(lod, ic),
+                };
+                serde_json::to_value(d).unwrap()
+            }
+            "elements_in_region" => {
+                let a = p
+                    .params
+                    .get("region")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let r: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                if r.len() != 4 {
+                    return Err(json!({"error": "region must be [x,y,w,h] normalized"}).to_string());
+                }
+                json!(s.kernel.elements_in_region([r[0], r[1], r[2], r[3]]))
+            }
+            "children_of" => {
+                let id = strocasso_types::ElementId::from(
+                    p.params.get("id").and_then(Value::as_str).unwrap_or(""),
+                );
+                json!(s.kernel.children_of(&id))
             }
             "what_is_at" => {
                 let x = p
