@@ -37,3 +37,10 @@
   纯 Rust 依赖可行）；macOS 标记 **optional**（continue-on-error），linux+windows 为必需
   （release job 显式断言）。缺失可选平台入 release notes 审计，后续版本补齐——
   runner 容量问题不阻塞发布，但缺失必须可见（不静默）。
+
+## 修正案二（公版安装实测）
+
+- v0.1.0 linux-gnu 产物在 glibc 2.28 主机无法运行（ubuntu-latest 构建链接 glibc ≥2.39）。
+  安装回退：从同 tag 本地 `cargo build --release`（功能等价，非字节同一产物）。
+- 根治方向：linux 目标改 musl 静态链接（x86_64-unknown-linux-musl；依赖全纯 Rust，
+  无 C 构建脚本，可行性高）——v0.1.1 评估实施（open_questions #15）。
