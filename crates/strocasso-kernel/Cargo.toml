@@ -1,0 +1,14 @@
+[package]
+name = "strocasso-kernel"
+description = "Strocasso kernel: scene authority, commit DAG, transactions, describe (A0 stub)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+
+[lints]
+workspace = true
