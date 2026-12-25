@@ -1,0 +1,42 @@
+# Strocasso
+
+面向 LLM/agent 的可操控构图系统：**带语义的约束事务状态机；渲染是查询函数，感知是证据函数。**
+
+- 设计文档：[`docs/design-v0.6.md`](docs/design-v0.6.md)
+- 契约不变量（最高验收依据）：[`contracts.md`](contracts.md)
+- 仓库工程设计：[`docs/repo-engineering.md`](docs/repo-engineering.md)
+- 开放问题与最小默认：[`open_questions.md`](open_questions.md)
+
+## 状态
+
+| 里程碑 | 状态 |
+|---|---|
+| v0.6.1 契约类型化（types + schemas + 契约测试骨架） | 🚧 进行中 |
+| A0 形态 A 最小闭环（Kernel/MCP/Renderer/CLI/Gate stub） | ⬜ |
+| A0.5 盲回路证伪实验 | ⬜ |
+| A1a 内核深化 / A1b 接口按需 | ⬜ |
+
+## 快速开始
+
+```bash
+# 工具链（安装在大盘，避开 home 配额；见 docs/repo-engineering.md）
+source ../bin/env.sh
+
+cargo test --workspace          # 契约测试（类型层绿；行为层 ignored 待实现）
+cargo run -p xtask -- schema-gen   # 从 Rust 类型生成 schemas/（单一事实源）
+cargo run -p xtask -- dep-check    # 依赖铁律检查
+```
+
+## 架构边界（crate = 契约边界）
+
+```text
+types ← solver / fonts / evidence / gate ← kernel ← jobs ← mcp ← cli
+render ← types, fonts（独立；kernel ✗→ render）
+agent 只经 MCP/CLI 契约，与外部 actor 同权
+```
+
+形态 A 允许单二进制宿主多组件（进程可合，边界不可合）；拆服务 = 换 trait 实现为 RPC。
+
+## 许可
+
+MIT OR Apache-2.0（Rust 惯例双许可）。

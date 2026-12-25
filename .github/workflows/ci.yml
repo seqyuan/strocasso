@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: test (type-level contracts green; behavior contracts ignored per ADR-0004)
+        run: cargo test --workspace --locked
+      - name: schemas single-source sync (ADR-0002)
+        run: |
+          cargo run -p xtask --locked -- schema-gen
+          git diff --exit-code schemas/
+      - name: dependency iron rules
+        run: cargo run -p xtask --locked -- dep-check
