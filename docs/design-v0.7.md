@@ -18,7 +18,7 @@
 
 ## 1. 实现状态（截至 v0.7）
 
-**60 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 18 commits。
+**78 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 22 commits（含 Track B B0 测量层）。
 
 | 里程碑 | 状态 | 关键验证 |
 |---|---|---|
@@ -29,6 +29,7 @@
 | A1b 接口按需 | ✅ | C-16 手势合并；jobs/事件总线；REST/WS；最小画布 |
 | A2 | ✅ | C-05 三分支+依赖闭包；C-18 内容层回写；Gate 策略预授权；FsEvidenceStore |
 | v0.7 文档收敛 | ✅ | 本稿 + api/ + deploy/ |
+| Track B B0 测量层 | ✅ | CLIP 零样本内环 + qwen4-max VLM 外环 + QuickDraw 域差校准（ADR-0006；eval/results/b0_report.md） |
 
 ### 1.1 诚实声明：stub 与未竟项
 
@@ -41,7 +42,7 @@
 | A0.5 鲁棒性 | k=1、单模型（qwen4-max）、30 fixtures | k=3 多数表决 + 跨模型复现（可选） |
 | 冲突诊断 | 贪心移除 v1（单移除可解集） | IIS 精化 v2（open_questions #3） |
 | 依赖闭包 | 一跳邻居 | 全传递闭包 |
-| Track B | 未启动 | B0 Critic 栈先行（§5） |
+| Track B B0 | 测量层完成：CLIP 内环 + VLM 外环 + 域差校准；B1+ 未启动 | ADR-0006；eval/results/b0_report.md |
 
 ---
 
@@ -168,6 +169,7 @@ python3 compare.py                           # 跨条件汇总与判定
 ## 5. Track B 准入（不阻塞于 A，独立预算）
 
 - **B0 闸门**：Critic Service（识别模型内环 + VLM 外环 + 人工闸门）+ 证据库契约（内容寻址/judged 存档，**已实装** FsEvidenceStore）+ 校准集（QuickDraw 域差）。B0 未验收前 B1+ 不得宣称感知指标。
+  **状态：B0 测量层已验收**（eval/results/b0_report.md）：域差已量化（艺术 vs QuickDraw 同管线）、确定性复核通过、caveats 齐备、测量不移动 head。B1+ 可引用感知指标，**须带报告 caveats（recognizability_floor 按角色校准，不可用全局阈值）**。
 - B1：Prior 引擎 T1 模板 + T2 检索+变形 + 成本预算 + suppress 优化器（**变更型 job 通道已就绪**，C-05）。
 - B2：T3 生成优化（Python sidecar，可微渲染+识别损失）+ ghost/underdrawing 美学。
 - B3：人工评估 + 成本权重校准 + 语料增长 + 先验偏见审计。

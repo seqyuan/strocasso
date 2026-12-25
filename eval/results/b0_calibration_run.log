@@ -1,0 +1,47 @@
+roles=['cat', 'chair', 'house', 'tree', 'cup', 'fish', 'bird', 'flower'] canvas={'w': 1200, 'h': 800}
+rendered art_house
+rendered art_tree
+rendered art_cup
+rendered art_fish
+rendered art_bird
+rendered art_cat
+rendered art_chair
+rendered art_flower
+quickdraw cat: 30 items
+quickdraw chair: 30 items
+quickdraw house: 30 items
+quickdraw tree: 30 items
+quickdraw cup: 30 items
+quickdraw fish: 30 items
+quickdraw bird: 30 items
+quickdraw flower: 30 items
+recognizing 248 items (batch)...
+determinism recheck (12 items, fresh process)...
+{
+  "artistic": {
+    "n": 8,
+    "top1_acc": 0.75,
+    "mean_p_true": 0.5400539229158312,
+    "mean_recognizability": 0.7109781615436077,
+    "mean_entropy": 0.40266250058121217,
+    "median_recognizability": 0.6521385312080383,
+    "median_entropy": 0.5119924644015494
+  },
+  "quickdraw": {
+    "n": 240,
+    "top1_acc": 0.7625,
+    "mean_p_true": 0.7060189035488292,
+    "mean_recognizability": 0.7569834510485332,
+    "mean_entropy": 0.3334783109612454,
+    "median_recognizability": 0.93574258685112,
+    "median_entropy": 0.1514363889124823
+  },
+  "gap": {
+    "top1_acc": -0.012499999999999956,
+    "mean_p_true": -0.16596498063299803,
+    "mean_recognizability": -0.04600528950492544,
+    "mean_entropy": 0.06918418961996675
+  },
+  "determinism": true
+}
+REPORT: /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/results/b0_report.md

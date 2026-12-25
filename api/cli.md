@@ -1,6 +1,6 @@
 # strocasso CLI
 
-形态 A 组合根（ADR-0003）。状态目录默认 `.strocasso`（`state.json` + `gate.json`，原子写）。
+形态 A 组合根（ADR-0003）。状态目录默认 `.strocasso`（`state.json` + `gate.json` + `evidence/`，原子写）。
 
 ```bash
 source ../bin/env.sh          # 工具链（大盘安装，避开 home 配额）
@@ -15,6 +15,7 @@ cargo build -p strocasso-cli  # → target/debug/strocasso
 | `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent]` | 批量事务；ops 为 JSON 数组文件；成功打印 TxResult，失败打印结构化错误（exit 1） |
 | `strocasso describe [--lod relations\|regions\|full] [--include-computed]` | 结构化描述（Kernel 单源，C-03） |
 | `strocasso render [--mode formal\|draft\|line_only\|underdrawing\|debug] --out FILE.png` | headless 渲染 |
+| `strocasso critique TARGET [--loop inner\|outer] [--questions Q1,Q2] [--seed N] [--roles R1,R2]` | B0 Critic 测量（C-07：不提交、不移动 head、state.json 不重写；证据落 `evidence/`） |
 | `strocasso info` | head/branch/mode/layers/economy/dod |
 | `strocasso gate requests` | 待审批请求 |
 | `strocasso gate approve --request REQ_ID` | 人工签发 token（打印 JSON；**走 env/stdin 传递，不落 argv**，C-08） |
@@ -33,6 +34,21 @@ strocasso --store $S apply --ops main.json --actor llm_actor
 strocasso --store $S describe --lod relations
 strocasso --store $S render --mode formal --out out.png
 ```
+
+## B0 Critic 仪器（ADR-0006）
+
+缺省 `StubCritic`（确定性占位，仪器串含 stub）。真实仪器走 Python sidecar：
+
+```bash
+export STROCASSO_CRITIC=sidecar
+export STROCASSO_SIDECAR_PYTHON=../bin/venv-b0/bin/python   # 大盘 venv
+export HF_HOME=../bin/cache/hf                              # home 零写入
+strocasso critique st_012 --seed 7                          # 内环 CLIP（measured）
+strocasso critique st_012 --loop outer --questions "闭合完整?"  # 外环 VLM（judged）
+```
+
+外环凭据运行时读 pi `models.json`（alibailian/qwen4-max，`enable_thinking:false`）。
+校准报告：`eval/results/b0_report.md`（艺术线条 vs QuickDraw 域差）。
 
 ## 退出码与错误
 

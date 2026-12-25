@@ -1,0 +1,11 @@
+# B0 Critic sidecar 依赖（pin；venv 在 commander_test/bin/venv-b0，大盘，home 零写入）。
+# 安装：pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+#         --find-links https://mirrors.aliyun.com/pytorch-wheels/cpu/ -r requirements.txt
+# torch 必须 +cpu（不 pin 会解析到 pypi CUDA 轮子，拉数 GB nvidia deps）。
+torch==2.9.1+cpu
+transformers==5.27.1
+pillow==13.0.0
+numpy==2.5.5
+huggingface-hub>=0.34
+safetensors==0.8.0
+tokenizers==0.23.3

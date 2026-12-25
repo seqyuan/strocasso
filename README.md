@@ -13,14 +13,16 @@
 | [`docs/design-v0.6.1.md`](docs/design-v0.6.1.md) | 设计理据与架构论述 |
 | [`docs/repo-engineering.md`](docs/repo-engineering.md) | 语言选型（Rust）与仓库工程 |
 | [`eval/results/a0_5_report.md`](eval/results/a0_5_report.md) | 证伪实验最终报告 |
+| [`eval/results/b0_report.md`](eval/results/b0_report.md) | B0 校准：艺术线条 vs QuickDraw 域差 |
 | [`api/mcp_tools.yaml`](api/mcp_tools.yaml) · [`api/cli.md`](api/cli.md) | 接口参考 |
 | [`deploy/form_a.md`](deploy/form_a.md) | 形态 A 部署 |
-| [`docs/adr/`](docs/adr/) | 决策记录 0001–0005 |
+| [`docs/adr/`](docs/adr/) | 决策记录 0001–0006 |
 
 ## 状态
 
 v0.6.1 → A0 → A0.5（通过）→ A1a → A1b → A2 → v0.7 **全部完成**。
-**60 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** Track B（Critic/Prior 引擎）待启动，独立预算。
+**78 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。**
+Track B **B0 测量层完成**（CLIP 内环 + VLM 外环 + 域差校准，ADR-0006）；B1+ 待启动，独立预算。
 
 ## 快速开始
 
@@ -49,7 +51,8 @@ render ← types（kernel ✗→ render；RenderBackend trait 在 types）
 crates/        12 个 crate（types/solver/fonts/evidence/gate/kernel/render/jobs/mcp/rest/cli + xtask）
 schemas/       由 types 经 schemars 生成（CI 校验漂移即红）
 contracts.md   契约不变量
-eval/          A0.5 协议 + harness（零依赖 Python）+ fixtures + 结果
+eval/          A0.5 协议 + harness + B0 校准（零依赖 Python）+ fixtures + 结果
+sidecar/       B0 Critic 仪器（Python：CLIP 内环 + VLM 外环，ADR-0001/0006）
 api/ deploy/   接口与部署参考
 docs/          设计文档 + ADR
 ```

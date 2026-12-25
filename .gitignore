@@ -5,3 +5,5 @@ eval/results/*.tmp
 .DS_Store
 eval/results/stores/
 *.tmp
+sidecar/.hf_cache/
+eval/b0_calibration/data/

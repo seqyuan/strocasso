@@ -1,7 +1,7 @@
 # Strocasso MCP 工具面（6 端点）
 # 权威状态在 Kernel；MCP 是 agent 接口，不是唯一接口（REST/WS 给 UI，CLI 给 CI）。
 # 错误为结构化 JSON 字符串（含 repair_options，C-14）。
-# 长任务 A0/A1b 同步或 job_id；变更型 job 经 REST /mutations（A2）。
+# 长任务：内环 critique 同步；外环 request_critique 经 job 异步（B0）；变更型 job 经 REST /mutations（A2）。
 
 transport: stdio
 server: strocasso serve --store <dir>
@@ -36,7 +36,7 @@ tools:
           type: string
           enum: [describe, what_is_at, explain_constraint, list_unresolved, resolve,
                  diff_commits, scene_info, elements_in_region, children_of,
-                 render, critique, propose_strokes, job]
+                 critique, request_critique, job, render, propose_strokes]
         params:
           type: object
           description: >
@@ -48,7 +48,12 @@ tools:
             diff_commits: {a, b};
             elements_in_region: {region: [x,y,w,h]};
             children_of: {id};
-            render/critique/propose_strokes/job: not_available_in_A0（结构化提示）
+            critique: {target, loop: inner|outer (缺省 inner), questions?, seed?, roles?, actor?}
+              → CriticReport 同步（内环廉价；测量不移动 head，C-07）;
+            request_critique: {target, loop? (缺省 outer), questions?, seed?, roles?, actor?}
+              → {job_id, poll}（外环 VLM 异步，JobKind::critique）;
+            job: {id} → {job, result}（轮询至 succeeded）;
+            render/propose_strokes: not_available_in_A0（render 走 CLI；propose_strokes 在 B1）
 
   - name: branch_op
     description: "branch / rollback / adopt (gated) / diff"

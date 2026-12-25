@@ -1,0 +1,236 @@
+{
+  "instrument": "clip_vit_b32_zeroshot_v1@openai/clip-vit-base-patch32@3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268",
+  "roles": [
+    "cat",
+    "chair",
+    "house",
+    "tree",
+    "cup",
+    "fish",
+    "bird",
+    "flower"
+  ],
+  "n_artistic": 8,
+  "n_quickdraw": 240,
+  "artistic": {
+    "n": 8,
+    "top1_acc": 0.75,
+    "mean_p_true": 0.5400539229158312,
+    "mean_recognizability": 0.7109781615436077,
+    "mean_entropy": 0.40266250058121217,
+    "median_recognizability": 0.6521385312080383,
+    "median_entropy": 0.5119924644015494
+  },
+  "quickdraw": {
+    "n": 240,
+    "top1_acc": 0.7625,
+    "mean_p_true": 0.7060189035488292,
+    "mean_recognizability": 0.7569834510485332,
+    "mean_entropy": 0.3334783109612454,
+    "median_recognizability": 0.93574258685112,
+    "median_entropy": 0.1514363889124823
+  },
+  "domain_gap_artistic_minus_quickdraw": {
+    "top1_acc": -0.012499999999999956,
+    "mean_p_true": -0.16596498063299803,
+    "mean_recognizability": -0.04600528950492544,
+    "mean_entropy": 0.06918418961996675
+  },
+  "per_role": {
+    "cat": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.4202796518802643,
+        "mean_recognizability": 0.4202796518802643,
+        "mean_entropy": 0.6374157419051025,
+        "median_recognizability": 0.4202796518802643,
+        "median_entropy": 0.6374157419051025
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.06666666666666667,
+        "mean_p_true": 0.14888750898341338,
+        "mean_recognizability": 0.30356004387140273,
+        "mean_entropy": 0.8723525211309797,
+        "median_recognizability": 0.2435140684247017,
+        "median_entropy": 0.9405154949671514
+      }
+    },
+    "chair": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.5552517771720886,
+        "mean_recognizability": 0.5552517771720886,
+        "mean_entropy": 0.5962840872249351,
+        "median_recognizability": 0.5552517771720886,
+        "median_entropy": 0.5962840872249351
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.7333333333333333,
+        "mean_p_true": 0.6569831108053525,
+        "mean_recognizability": 0.6878551632165909,
+        "mean_entropy": 0.4012884511138856,
+        "median_recognizability": 0.6545609831809998,
+        "median_entropy": 0.5358410861567122
+      }
+    },
+    "house": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.9991850256919861,
+        "mean_recognizability": 0.9991850256919861,
+        "mean_entropy": 0.0038708547684182114,
+        "median_recognizability": 0.9991850256919861,
+        "median_entropy": 0.0038708547684182114
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.9666666666666667,
+        "mean_p_true": 0.8294947206974029,
+        "mean_recognizability": 0.8334647506475449,
+        "mean_entropy": 0.2519452372202736,
+        "median_recognizability": 0.9388536810874939,
+        "median_entropy": 0.15027107630696404
+      }
+    },
+    "tree": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.5262518525123596,
+        "mean_recognizability": 0.5262518525123596,
+        "mean_entropy": 0.6226342120110674,
+        "median_recognizability": 0.5262518525123596,
+        "median_entropy": 0.6226342120110674
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.6666666666666666,
+        "mean_p_true": 0.6369584259887536,
+        "mean_recognizability": 0.7433043236533801,
+        "mean_entropy": 0.34343411661982837,
+        "median_recognizability": 0.8767858147621155,
+        "median_entropy": 0.2438653877448803
+      }
+    },
+    "cup": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.749025285243988,
+        "mean_recognizability": 0.749025285243988,
+        "mean_entropy": 0.4277008415781638,
+        "median_recognizability": 0.749025285243988,
+        "median_entropy": 0.4277008415781638
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.9666666666666667,
+        "mean_p_true": 0.892526489496231,
+        "mean_recognizability": 0.904396437605222,
+        "mean_entropy": 0.1721580660910808,
+        "median_recognizability": 0.9698994159698486,
+        "median_entropy": 0.0842723139258916
+      }
+    },
+    "fish": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 1.0,
+        "mean_p_true": 0.9978060126304626,
+        "mean_recognizability": 0.9978060126304626,
+        "mean_entropy": 0.009230212835114965,
+        "median_recognizability": 0.9978060126304626,
+        "median_entropy": 0.009230212835114965
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.9666666666666667,
+        "mean_p_true": 0.9057006046175957,
+        "mean_recognizability": 0.9086130638917287,
+        "mean_entropy": 0.13915610404238626,
+        "median_recognizability": 0.9937498271465302,
+        "median_entropy": 0.022549493662980556
+      }
+    },
+    "bird": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 0.0,
+        "mean_p_true": 0.025670157745480537,
+        "mean_recognizability": 0.9102897047996521,
+        "mean_entropy": 0.20885743343295596,
+        "median_recognizability": 0.9102897047996521,
+        "median_entropy": 0.20885743343295596
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.8666666666666667,
+        "mean_p_true": 0.7338304407273729,
+        "mean_recognizability": 0.8091396699349086,
+        "mean_entropy": 0.30632791159772416,
+        "median_recognizability": 0.9196402430534363,
+        "median_entropy": 0.19821311531638558
+      }
+    },
+    "flower": {
+      "artistic": {
+        "n": 1,
+        "top1_acc": 0.0,
+        "mean_p_true": 0.046961620450019836,
+        "mean_recognizability": 0.5297359824180603,
+        "mean_entropy": 0.7153066208939393,
+        "median_recognizability": 0.5297359824180603,
+        "median_entropy": 0.7153066208939393
+      },
+      "quickdraw": {
+        "n": 30,
+        "top1_acc": 0.8666666666666667,
+        "mean_p_true": 0.8437699270745118,
+        "mean_recognizability": 0.865534155567487,
+        "mean_entropy": 0.1811640798738049,
+        "median_recognizability": 0.9833225607872009,
+        "median_entropy": 0.04975006281622697
+      }
+    }
+  },
+  "determinism_recheck_passed": true,
+  "fetch_meta": {
+    "cat": {
+      "chunk_bytes": 4000001,
+      "recognized_available": 830
+    },
+    "chair": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 3955
+    },
+    "house": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 4096
+    },
+    "tree": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 2588
+    },
+    "cup": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 3443
+    },
+    "fish": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 3709
+    },
+    "bird": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 2429
+    },
+    "flower": {
+      "chunk_bytes": 1500001,
+      "recognized_available": 2500
+    }
+  }
+}

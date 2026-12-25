@@ -1,0 +1,46 @@
+{
+  "entry": {
+    "content_key": "c2d558f5367d3a2ce830fa085d4c2a522ed1c7216eb240dea7817cbf45b01d87",
+    "target": "st_house",
+    "kind": "judged",
+    "instrument": "vlm_questionnaire_v1@qwen4-max",
+    "seed": 7,
+    "report_ref": "object://evidence/c2d558f5367d3a2ce830fa085d4c2a522ed1c7216eb240dea7817cbf45b01d87",
+    "created_at_commit": "cm_0002",
+    "replay_policy": "fetch"
+  },
+  "report": {
+    "answers": [
+      {
+        "answer": false,
+        "q": "这座房子轮廓是否闭合完整?",
+        "rationale": "屋顶两条斜线端点未与墙体顶角相连，存在明显间隙，整体轮廓未闭合。"
+      },
+      {
+        "answer": true,
+        "q": "屋顶与墙体比例是否协调?",
+        "rationale": "屋顶高度约为墙体高度的0.8倍且屋檐略宽于墙体，比例基本协调。"
+      }
+    ],
+    "caveats": [
+      "VLM judgement is evidence, not truth; high-stakes freeze requires human gate",
+      "single model, no cross-review yet (B3); questionnaire wording affects answers"
+    ],
+    "commit": "cm_0002",
+    "confidence": 0.85,
+    "content_key": "c2d558f5367d3a2ce830fa085d4c2a522ed1c7216eb240dea7817cbf45b01d87",
+    "derived": {},
+    "instrument": "vlm_questionnaire_v1@qwen4-max",
+    "method": "judge",
+    "questions": [
+      "这座房子轮廓是否闭合完整?",
+      "屋顶与墙体比例是否协调?"
+    ],
+    "regions": [
+      "center"
+    ],
+    "report_id": "cr_c2d558f5367d3a2c",
+    "seed": 7
+  },
+  "fingerprint": "f6c31dc903cc06e44f8cce845d6c808f0d4587a0f2bb0ef9b5ec895c6145bda5"
+}

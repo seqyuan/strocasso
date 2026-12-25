@@ -46,6 +46,17 @@ def read_request():
         fail(f"bad request JSON: {e}")
 
 
+def model_revision():
+    """从本地 HF 快照路径取 revision（离线、确定性）；transformers 5.x 无 _commit_hash。"""
+    try:
+        from huggingface_hub import snapshot_download
+
+        p = snapshot_download(MODEL_ID, allow_patterns=["config.json"], local_files_only=True)
+        return os.path.basename(p)
+    except Exception:
+        return "local"
+
+
 def load_clip():
     import torch
     from transformers import CLIPModel, CLIPProcessor
@@ -54,24 +65,22 @@ def load_clip():
     model = CLIPModel.from_pretrained(MODEL_ID)
     model.eval()
     proc = CLIPProcessor.from_pretrained(MODEL_ID)
-    revision = getattr(model.config, "_commit_hash", None) or "local"
-    return model, proc, revision
+    return model, proc, model_revision()
 
 
-def recognize(req):
+def recognize_one(model, proc, revision, req):
     import torch
 
     roles = req.get("roles") or []
     if not roles:
-        fail("empty role vocabulary")
+        return {"error": "empty role vocabulary"}
     try:
         png = base64.b64decode(req["png_base64"])
         from PIL import Image
 
         image = Image.open(io.BytesIO(png)).convert("RGB")
     except Exception as e:
-        fail(f"bad png_base64: {e}")
-    model, proc, revision = load_clip()
+        return {"error": f"bad png_base64: {e}"}
     texts = [PROMPT_TEMPLATE.format(role=r) for r in roles]
     inputs = proc(text=texts, images=image, return_tensors="pt", padding=True)
     out = model(**inputs)
@@ -79,7 +88,7 @@ def recognize(req):
     probs = out.logits_per_image[0].softmax(dim=0).tolist()
     role_probs = {r: float(p) for r, p in zip(roles, probs)}
     instrument = f"{RECOGNIZER_VERSION}@{MODEL_ID}@{revision}"
-    print(json.dumps({
+    return {
         "role_probs": role_probs,
         "instrument": instrument,
         "caveats": [
@@ -90,7 +99,31 @@ def recognize(req):
             "role vocabulary supplied by caller; probabilities are relative to that vocabulary only",
         ],
         "raw": {"prompt_template": PROMPT_TEMPLATE, "logits": out.logits_per_image[0].tolist()},
-    }))
+    }
+
+
+def recognize(req):
+    model, proc, revision = load_clip()
+    resp = recognize_one(model, proc, revision, req)
+    print(json.dumps(resp))
+    if "error" in resp:
+        sys.exit(1)
+
+
+def recognize_batch():
+    """校准吞吐模式：stdin JSONL（每行一个 CriticRequest）→ stdout JSONL。模型加载一次。
+    与单条 recognize 同仪器同确定性；仅减少进程/加载开销。"""
+    model, proc, revision = load_clip()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            resp = recognize_one(model, proc, revision, req)
+        except Exception as e:
+            resp = {"error": str(e)}
+        print(json.dumps(resp), flush=True)
 
 
 def _provider():
@@ -169,7 +202,10 @@ def main():
     cmd = sys.argv[1]
     if cmd == "version":
         print(json.dumps({"recognizer": RECOGNIZER_VERSION, "judge": JUDGE_VERSION,
-                          "model": MODEL_ID}))
+                          "model": MODEL_ID, "revision": model_revision()}))
+        return
+    if cmd == "recognize-batch":
+        recognize_batch()
         return
     req = read_request()
     if cmd == "recognize":
