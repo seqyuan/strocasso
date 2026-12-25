@@ -1,10 +1,475 @@
-//! # strocasso-kernel（A0 占位）
+//! # strocasso-kernel
 //!
-//! 将实现：Scene 权威、commit DAG + head CAS、apply_ops 原子提交/拒绝、
-//! 幂等去重、describe（relations 优先/LOD/降级）、派生索引。
+//! 场景权威 + commit DAG + head CAS + apply_ops（原子/幂等/retry-on-stale）+ describe 单源。
+//! 契约：C-03/06/07/12/13/14/15/17。依赖铁律：kernel ✗→ render（RenderBackend trait 在此定义）。
 //!
-//! 依赖铁律：kernel ✗→ render（C-03/C-17，xtask dep-check 强制）。
-//! 行为契约测试先行为 ignored（ADR-0004），实现落地即去 ignore。
+//! A0 求解器集成（solver_rules_v1）：每事务重建求解器 + 注入上次解为 stay 目标，
+//! 保证跨事务稳定性；增量 live solver 是 A2 优化。重建按 ID 升序 → 确定性。
 
-/// 内核 API 使用的内容类型（单一事实源：strocasso-types）。
-pub use strocasso_types as types;
+pub mod dag;
+pub mod describe;
+pub mod error;
+pub mod ops;
+
+pub use describe::RenderBackend;
+pub use error::KernelError;
+pub use ops::Op;
+
+use dag::{diff_scenes, CommitStore};
+use ops::{execute, Effects, ExecCtx};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use strocasso_evidence::EvidenceStore;
+use strocasso_fonts::FontMetrics;
+use strocasso_gate::{Gate, GateOutcome};
+use strocasso_solver::{LayoutSolver, Rect, SolveError, SolveOutcome};
+use strocasso_types::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TxResult {
+    pub tx_id: TxId,
+    pub status: TxStatus,
+    pub result_commit: Option<CommitId>,
+    pub diff: Diff,
+    pub solver_facts: SolverFacts,
+    pub affected_regions: Vec<String>,
+    /// 幂等重放时附当前 head，客户端决定是否重规划（C-06）。
+    pub current_head: Option<CommitId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "branch_op", rename_all = "snake_case")]
+pub enum BranchOp {
+    Branch {
+        name: String,
+        #[serde(default)]
+        from: Option<CommitId>,
+    },
+    Rollback {
+        commit: CommitId,
+    },
+    Adopt {
+        branch: String,
+        #[serde(default)]
+        gate_token: Option<String>,
+    },
+    Diff {
+        a: CommitId,
+        b: CommitId,
+    },
+}
+
+pub struct Kernel {
+    scene: Scene,
+    anchors: BTreeSet<ElementId>,
+    store: CommitStore,
+    dedup: BTreeMap<IdempotencyKey, TxResult>,
+    evidence: Arc<dyn EvidenceStore>,
+    gate: Arc<dyn Gate>,
+    fonts: Arc<dyn FontMetrics>,
+    render: Option<Arc<dyn RenderBackend>>,
+    last_outcome: Option<SolveOutcome>,
+    touched: BTreeSet<ElementId>,
+    tx_counter: u64,
+}
+
+impl Kernel {
+    pub fn new(
+        scene: Scene,
+        fonts: Arc<dyn FontMetrics>,
+        evidence: Arc<dyn EvidenceStore>,
+        gate: Arc<dyn Gate>,
+    ) -> Self {
+        let store = CommitStore::new(scene.clone());
+        let head = store.head("main").unwrap();
+        let mut k = Self {
+            scene,
+            anchors: BTreeSet::new(),
+            store,
+            dedup: BTreeMap::new(),
+            evidence,
+            gate,
+            fonts,
+            render: None,
+            last_outcome: None,
+            touched: BTreeSet::new(),
+            tx_counter: 0,
+        };
+        k.scene.head = Some(head);
+        k
+    }
+
+    pub fn with_render(mut self, render: Arc<dyn RenderBackend>) -> Self {
+        self.render = Some(render);
+        self
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    pub fn head(&self) -> CommitId {
+        self.store.head("main").unwrap()
+    }
+
+    pub fn gate(&self) -> &dyn Gate {
+        self.gate.as_ref()
+    }
+
+    pub fn evidence(&self) -> &dyn EvidenceStore {
+        self.evidence.as_ref()
+    }
+
+    fn seed_values(&self) -> BTreeMap<ElementId, Rect> {
+        self.last_outcome
+            .as_ref()
+            .map(|o| o.values.clone())
+            .unwrap_or_default()
+    }
+
+    fn solve_scene(
+        &self,
+        scene: &Scene,
+        anchors: &BTreeSet<ElementId>,
+        seed: &BTreeMap<ElementId, Rect>,
+    ) -> Result<SolveOutcome, SolveError> {
+        let mut sv = LayoutSolver::new(scene.canvas.clone());
+        sv.sync_elements(&scene.elements)?;
+        for (id, rect) in seed {
+            if scene.elements.contains_key(id) {
+                sv.seed_values(id, rect)?;
+            }
+        }
+        for id in anchors {
+            if scene.elements.contains_key(id) {
+                sv.set_anchor(id, true)?;
+            }
+        }
+        for c in scene.constraints.values() {
+            sv.set_constraint(c, &scene.elements)?;
+        }
+        sv.solve()
+    }
+
+    /// 原子事务：幂等 → base CAS → 工作副本执行 → 求解 → 提交。任何失败状态不变。
+    pub fn apply_ops(
+        &mut self,
+        actor: &str,
+        _intent: &str,
+        ops: Vec<Op>,
+        base: Option<CommitId>,
+        idem: Option<IdempotencyKey>,
+    ) -> Result<TxResult, KernelError> {
+        // C-06：幂等键绑定校验 + 去重。
+        let ops_value =
+            serde_json::to_value(&ops).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let ops_hash =
+            content_key(&ops_value).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        if let Some(k) = &idem {
+            if k.actor != actor || k.scene != self.scene.scene_id || k.ops_hash != ops_hash {
+                return Err(KernelError::IdempotencyKeyReuse);
+            }
+            if let Some(prev) = self.dedup.get(k) {
+                let mut r = prev.clone();
+                r.current_head = Some(self.head());
+                return Ok(r);
+            }
+        }
+        // retry-on-stale（不叫 rebase）。
+        let head = self.head();
+        let expected = base.unwrap_or_else(|| head.clone());
+        if expected != head {
+            let changes = match (self.store.snapshot(&expected), self.store.snapshot(&head)) {
+                (Some((a, _)), Some((b, _))) => diff_scenes(a, b),
+                _ => Diff::default(),
+            };
+            return Err(KernelError::StaleBase {
+                current_head: head,
+                changes_since_base: changes,
+            });
+        }
+        // 工作副本执行。
+        let mut working = self.scene.clone();
+        let mut working_anchors = self.anchors.clone();
+        let values = self.seed_values();
+        let ctx = ExecCtx {
+            actor,
+            fonts: self.fonts.as_ref(),
+            gate: self.gate.as_ref(),
+            evidence: self.evidence.as_ref(),
+            values: &values,
+        };
+        let fx: Effects = execute(&mut working, &mut working_anchors, &ops, &ctx)?;
+        // 求解（重建 + 注入上次解）。
+        let outcome = self
+            .solve_scene(&working, &working_anchors, &values)
+            .map_err(|e| match e {
+                SolveError::Conflict {
+                    conflicts,
+                    explanation,
+                    repair_options,
+                } => KernelError::Rejected {
+                    explanation,
+                    conflicts: conflicts.iter().map(|c| json!(c)).collect(),
+                    repair_options,
+                },
+                other => KernelError::Solver(other),
+            })?;
+        // 提交（head CAS）。
+        self.tx_counter += 1;
+        let tx_id = TxId::from(format!("tx_{:04}", self.tx_counter));
+        let commit = self
+            .store
+            .append(
+                "main",
+                &head,
+                working.clone(),
+                working_anchors.clone(),
+                tx_id.clone(),
+            )
+            .map_err(|_| KernelError::Cas)?;
+        self.scene = working;
+        self.anchors = working_anchors;
+        self.touched = fx.touched.clone();
+        self.last_outcome = Some(outcome.clone());
+
+        let moved_by_solver: Vec<String> = outcome
+            .changed
+            .iter()
+            .filter(|(id, _)| !fx.touched.contains(id))
+            .map(|(id, a)| format!("{id}.{}", a.as_str()))
+            .collect();
+        let affected_regions: Vec<String> = outcome
+            .changed
+            .iter()
+            .filter_map(|(id, _)| {
+                outcome
+                    .values
+                    .get(id)
+                    .map(|r| describe::region_qualitative(r, &self.scene.canvas))
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let result = TxResult {
+            tx_id,
+            status: TxStatus::Committed,
+            result_commit: Some(commit.commit_id),
+            diff: Diff {
+                added: fx.added,
+                removed: fx.removed,
+                moved: outcome
+                    .changed
+                    .iter()
+                    .map(|(id, _)| id.to_string())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                affected_regions: affected_regions.clone(),
+            },
+            solver_facts: SolverFacts {
+                violated: outcome.violated,
+                underdetermined: outcome.underdetermined,
+                moved_by_solver,
+            },
+            affected_regions,
+            current_head: None,
+        };
+        if let Some(k) = idem {
+            self.dedup.insert(k, result.clone());
+        }
+        Ok(result)
+    }
+
+    /// C-03：describe 由 Kernel 直接服务；默认不触发 Render；结构查询永不阻塞。
+    pub fn describe(&mut self, lod: Lod, include_computed: bool) -> VisualDescription {
+        if self.last_outcome.is_none() {
+            let seed = self.seed_values();
+            self.last_outcome = self.solve_scene(&self.scene, &self.anchors, &seed).ok();
+        }
+        let outcome = self.last_outcome.clone().unwrap_or(SolveOutcome {
+            values: BTreeMap::new(),
+            changed: vec![],
+            underdetermined: vec![],
+            statuses: BTreeMap::new(),
+            violated: vec![],
+        });
+        describe::build(
+            &self.scene,
+            &outcome,
+            lod,
+            include_computed,
+            self.render.as_deref(),
+            self.evidence.as_ref(),
+            &self.touched,
+            self.head(),
+        )
+    }
+
+    /// C-17：缓存不是权威——丢弃后从 DAG 状态重建，描述一致。
+    pub fn rebuild_cache(&mut self) {
+        self.last_outcome = None;
+    }
+
+    pub fn what_is_at(&mut self, x_norm: f64, y_norm: f64) -> Option<ElementId> {
+        let d = self.describe(Lod::Full, false);
+        let x = x_norm * self.scene.canvas.w;
+        let y = y_norm * self.scene.canvas.h;
+        d.elements
+            .iter()
+            .filter(|e| {
+                let [bx, by, bw, bh] = e.bbox_px;
+                x >= bx && x <= bx + bw && y >= by && y <= by + bh && e.visibility == "visible"
+            })
+            .max_by_key(|e| e.z)
+            .map(|e| e.id.clone())
+    }
+
+    pub fn resolve(&self, text: &str) -> Vec<ElementId> {
+        self.scene
+            .elements
+            .values()
+            .filter(|e| {
+                e.semantic_role.contains(text)
+                    || e.role_description
+                        .as_deref()
+                        .map(|d| d.contains(text))
+                        .unwrap_or(false)
+                    || e.id.0.contains(text)
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    pub fn explain_constraint(&mut self, id: &ConstraintId) -> Value {
+        let d = self.describe(Lod::Relations, false);
+        let status = d.solver_facts.violated.contains(id);
+        match self.scene.constraints.get(id) {
+            Some(c) => json!({
+                "id": id, "type": c.kind, "subject": c.subject, "object": c.object,
+                "priority": c.priority,
+                "status": if status { "violated" } else { "satisfied" },
+                "explanation": describe::constraint_sentence(c),
+                "repair_options": if status { vec![json!({"op": "remove_constraint", "id": id})] } else { vec![] }
+            }),
+            None => json!({"error": "unknown constraint"}),
+        }
+    }
+
+    pub fn list_unresolved(&mut self) -> Vec<Unresolved> {
+        self.describe(Lod::Relations, false).unresolved
+    }
+
+    pub fn scene_info(&self) -> Value {
+        json!({
+            "scene_id": self.scene.scene_id, "head": self.head(), "branch": "main",
+            "mode": self.scene.mode, "layers": self.scene.layers,
+            "economy": self.scene.economy, "dod": self.scene.dod,
+            "branches": self.store.branches(),
+        })
+    }
+
+    pub fn branch_op(&mut self, actor: &str, op: BranchOp) -> Result<Value, KernelError> {
+        match op {
+            BranchOp::Branch { name, from } => {
+                let from = from.unwrap_or_else(|| self.head());
+                self.store
+                    .create_branch(&name, &from)
+                    .map_err(|_| KernelError::Cas)?;
+                Ok(json!({"branch": name, "head": from}))
+            }
+            BranchOp::Rollback { commit } => {
+                let c = self.store.commit(&commit).ok_or(KernelError::Cas)?.clone();
+                let parent = c.parents.first().cloned().ok_or(KernelError::Cas)?;
+                self.store
+                    .move_head("main", &parent)
+                    .map_err(|_| KernelError::Cas)?;
+                let (scene, anchors) = self.store.snapshot(&parent).unwrap().clone();
+                self.scene = scene;
+                self.anchors = anchors;
+                self.last_outcome = None;
+                Ok(json!({"head": parent}))
+            }
+            BranchOp::Adopt { branch, gate_token } => {
+                let target = json!({"branch": branch});
+                match self
+                    .gate
+                    .authorize(actor, "adopt_branch", &target, gate_token.as_deref())
+                {
+                    GateOutcome::Allowed => {}
+                    GateOutcome::Required { request_id } => {
+                        return Err(KernelError::GateRequired {
+                            request_id,
+                            op: "adopt_branch".into(),
+                            target,
+                        });
+                    }
+                    GateOutcome::Denied { reason } => {
+                        return Err(KernelError::Rejected {
+                            explanation: reason,
+                            conflicts: vec![],
+                            repair_options: vec![],
+                        });
+                    }
+                }
+                let bh = self.store.head(&branch).ok_or(KernelError::Cas)?;
+                self.store
+                    .move_head("main", &bh)
+                    .map_err(|_| KernelError::Cas)?;
+                let (scene, anchors) = self.store.snapshot(&bh).unwrap().clone();
+                self.scene = scene;
+                self.anchors = anchors;
+                self.last_outcome = None;
+                Ok(json!({"head": bh, "adopted": branch}))
+            }
+            BranchOp::Diff { a, b } => {
+                let sa = self.store.snapshot(&a).ok_or(KernelError::Cas)?;
+                let sb = self.store.snapshot(&b).ok_or(KernelError::Cas)?;
+                Ok(serde_json::to_value(diff_scenes(&sa.0, &sb.0)).unwrap())
+            }
+        }
+    }
+
+    /// C-15：外部场景导入消毒。控制字符剥离；脚本样内容拒绝；画布尺寸校验。
+    pub fn import_scene(v: Value) -> Result<Scene, KernelError> {
+        fn sanitize(v: &mut Value) -> Result<(), KernelError> {
+            match v {
+                Value::String(s) => {
+                    let lower = s.to_lowercase();
+                    if lower.contains("<script") || lower.contains("javascript:") {
+                        return Err(KernelError::Sanitize("script-like content rejected".into()));
+                    }
+                    s.retain(|c| !c.is_control() || c == '\n' || c == '\t');
+                }
+                Value::Array(a) => {
+                    for x in a {
+                        sanitize(x)?;
+                    }
+                }
+                Value::Object(m) => {
+                    for (_, x) in m.iter_mut() {
+                        sanitize(x)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        let mut v = v;
+        sanitize(&mut v)?;
+        let scene: Scene =
+            serde_json::from_value(v).map_err(|e| KernelError::Sanitize(e.to_string()))?;
+        if !scene.canvas.w.is_finite()
+            || !scene.canvas.h.is_finite()
+            || scene.canvas.w <= 0.0
+            || scene.canvas.h <= 0.0
+            || scene.canvas.w > 1e5
+            || scene.canvas.h > 1e5
+        {
+            return Err(KernelError::Sanitize("invalid canvas dimensions".into()));
+        }
+        Ok(scene)
+    }
+}

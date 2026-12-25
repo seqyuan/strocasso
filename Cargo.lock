@@ -467,10 +467,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "strocasso-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "strocasso-types",
+ "thiserror",
+]
+
+[[package]]
+name = "strocasso-fonts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "strocasso-gate"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strocasso-types",
+ "thiserror",
+]
+
+[[package]]
 name = "strocasso-kernel"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "strocasso-evidence",
+ "strocasso-fonts",
+ "strocasso-gate",
+ "strocasso-solver",
  "strocasso-types",
+ "thiserror",
 ]
 
 [[package]]

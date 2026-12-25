@@ -1,0 +1,86 @@
+//! Kernel 错误契约（C-14）：结构化、可执行修复建议。
+
+use serde_json::Value;
+use strocasso_types::{CommitId, Diff, RequestId};
+
+#[derive(Debug, thiserror::Error)]
+pub enum KernelError {
+    #[error("base_commit stale (retry-on-stale)")]
+    StaleBase {
+        current_head: CommitId,
+        changes_since_base: Diff,
+    },
+    #[error("idempotency_key_reuse: key bound to different (actor, scene, ops_hash)")]
+    IdempotencyKeyReuse,
+    #[error("gate_required")]
+    GateRequired {
+        request_id: RequestId,
+        op: String,
+        target: Value,
+    },
+    #[error("rejected: {explanation}")]
+    Rejected {
+        explanation: String,
+        conflicts: Vec<Value>,
+        repair_options: Vec<Value>,
+    },
+    #[error("evidence stale for current content (C-04): re-measure or explicit override")]
+    EvidenceStale { report: String },
+    #[error("declared-only cannot freeze (C-12): evidence or explicit override required")]
+    DeclaredOnlyFreeze,
+    #[error("unknown element: {0}")]
+    UnknownElement(String),
+    #[error("CAS conflict")]
+    Cas,
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+    #[error("solver: {0}")]
+    Solver(#[from] strocasso_solver::SolveError),
+    #[error("sanitize: {0}")]
+    Sanitize(String),
+}
+
+impl KernelError {
+    /// 结构化 JSON（MCP/CLI 消费）。
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::StaleBase {
+                current_head,
+                changes_since_base,
+            } => serde_json::json!({
+                "error": "base_commit_stale",
+                "current_head": current_head,
+                "changes_since_base": changes_since_base,
+                "repair_options": ["重读描述后基于 current_head 重规划（retry-on-stale，非 rebase）"]
+            }),
+            Self::IdempotencyKeyReuse => serde_json::json!({
+                "error": "idempotency_key_reuse",
+                "repair_options": ["使用新键或原 ops 重试"]
+            }),
+            Self::GateRequired {
+                request_id,
+                op,
+                target,
+            } => serde_json::json!({
+                "error": "gate_required", "request_id": request_id, "op": op, "target": target
+            }),
+            Self::Rejected {
+                explanation,
+                conflicts,
+                repair_options,
+            } => serde_json::json!({
+                "error": "rejected", "explanation": explanation,
+                "conflicts": conflicts, "repair_options": repair_options
+            }),
+            Self::EvidenceStale { report } => serde_json::json!({
+                "error": "evidence_stale", "report": report,
+                "repair_options": ["request_critique 重新测量", "显式 override + 理由（审计）"]
+            }),
+            Self::DeclaredOnlyFreeze => serde_json::json!({
+                "error": "declared_only_cannot_freeze",
+                "repair_options": ["提供 measured/judged 证据", "override_reason 显式覆盖（审计）"]
+            }),
+            other => serde_json::json!({"error": other.to_string()}),
+        }
+    }
+}

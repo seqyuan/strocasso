@@ -1,0 +1,632 @@
+//! 操作原语（A0 子集）与工作副本执行。原子性：任何 op 失败 → 整个事务丢弃。
+
+use crate::error::KernelError;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use strocasso_fonts::FontMetrics;
+use strocasso_gate::{Gate, GateOutcome};
+use strocasso_solver::Rect;
+use strocasso_types::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    AddElement {
+        id: Option<String>,
+        role: String,
+        #[serde(rename = "type", default)]
+        kind: Option<ElementType>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        layer: Option<String>,
+        #[serde(default)]
+        size: Option<Value>,
+        #[serde(default)]
+        at: Option<Value>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        fit_content: Option<bool>,
+        #[serde(default)]
+        style: Option<Value>,
+    },
+    RemoveElement {
+        id: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        gate_token: Option<String>,
+    },
+    SetConstraint {
+        id: Option<String>,
+        subject: String,
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        object: Option<String>,
+        #[serde(default)]
+        params: Option<Value>,
+        #[serde(default)]
+        priority: Option<Priority>,
+    },
+    RemoveConstraint {
+        id: String,
+    },
+    Anchor {
+        id: String,
+        #[serde(default)]
+        anchored: Option<bool>,
+    },
+    Resize {
+        id: String,
+        #[serde(default)]
+        w: Option<Value>,
+        #[serde(default)]
+        h: Option<Value>,
+    },
+    Move {
+        id: String,
+        #[serde(default)]
+        dx: Option<f64>,
+        #[serde(default)]
+        dy: Option<f64>,
+    },
+    SetStyle {
+        id: String,
+        style: Value,
+    },
+    SetSemanticRole {
+        id: String,
+        role: String,
+        #[serde(default)]
+        description: Option<String>,
+    },
+    Placeholder {
+        id: Option<String>,
+        role: String,
+        #[serde(default)]
+        hint: Option<String>,
+    },
+    SetMode {
+        mode: SceneMode,
+    },
+    Freeze {
+        targets: Vec<String>,
+        reason: String,
+        #[serde(default)]
+        evidence: Option<String>,
+        #[serde(default)]
+        override_reason: Option<String>,
+    },
+    SetStrokeGeometry {
+        id: String,
+        control_points: Vec<[f64; 2]>,
+    },
+    Group {
+        id: Option<String>,
+        ids: Vec<String>,
+        #[serde(default)]
+        role: Option<String>,
+    },
+}
+
+#[derive(Default)]
+pub struct Effects {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub touched: BTreeSet<ElementId>,
+}
+
+pub struct ExecCtx<'a> {
+    pub actor: &'a str,
+    pub fonts: &'a dyn FontMetrics,
+    pub gate: &'a dyn Gate,
+    pub evidence: &'a dyn strocasso_evidence::EvidenceStore,
+    pub values: &'a BTreeMap<ElementId, Rect>,
+}
+
+fn next_id(scene: &Scene, prefix: &str) -> String {
+    let mut max = 0u64;
+    let scan = |s: &str| {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            if let Ok(n) = rest.parse::<u64>() {
+                return Some(n);
+            }
+        }
+        None
+    };
+    for k in scene
+        .elements
+        .keys()
+        .map(|k| k.0.as_str())
+        .chain(scene.strokes.keys().map(|k| k.0.as_str()))
+    {
+        if let Some(n) = scan(k) {
+            max = max.max(n);
+        }
+    }
+    for k in scene.constraints.keys() {
+        if let Some(n) = scan(&k.0) {
+            max = max.max(n);
+        }
+    }
+    format!("{prefix}{:04}", max + 1)
+}
+
+fn reject(explanation: impl Into<String>, repairs: Vec<Value>) -> KernelError {
+    KernelError::Rejected {
+        explanation: explanation.into(),
+        conflicts: vec![],
+        repair_options: repairs,
+    }
+}
+
+fn get_el<'a>(scene: &'a mut Scene, id: &str) -> Result<&'a mut Element, KernelError> {
+    scene
+        .elements
+        .get_mut(&ElementId::from(id))
+        .ok_or_else(|| KernelError::UnknownElement(id.to_owned()))
+}
+
+/// 在**工作副本**上执行 ops。失败即丢弃（调用方负责）。
+pub fn execute(
+    scene: &mut Scene,
+    anchors: &mut BTreeSet<ElementId>,
+    ops: &[Op],
+    ctx: &ExecCtx<'_>,
+) -> Result<Effects, KernelError> {
+    let mut fx = Effects::default();
+    for op in ops {
+        match op {
+            Op::AddElement {
+                id,
+                role,
+                kind,
+                parent,
+                layer,
+                size,
+                at,
+                text,
+                fit_content,
+                style,
+            } => {
+                let eid = id.clone().unwrap_or_else(|| next_id(scene, "el_"));
+                if scene.elements.contains_key(&ElementId::from(eid.clone())) {
+                    return Err(reject(
+                        format!("element {eid} exists"),
+                        vec![json!({"op": "replace_element", "id": eid})],
+                    ));
+                }
+                let mut style_resolved = BTreeMap::new();
+                if let Some(Value::Object(m)) = style {
+                    for (k, v) in m {
+                        style_resolved.insert(k.clone(), v.clone());
+                    }
+                }
+                let payload = match text {
+                    Some(t) => json!({"text": t}),
+                    None => Value::Null,
+                };
+                let font_size = style_resolved
+                    .get("font_size")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(12.0);
+                scene.elements.insert(
+                    ElementId::from(eid.clone()),
+                    Element {
+                        id: ElementId::from(eid.clone()),
+                        kind: kind.unwrap_or(ElementType::Shape),
+                        parent: parent.clone().map(ElementId::from),
+                        layer: layer.clone().unwrap_or_else(|| "content".into()),
+                        z: scene.elements.len() as i64,
+                        semantic_role: role.clone(),
+                        role_description: None,
+                        style_resolved,
+                        theme_ref: None,
+                        payload,
+                        constraints: vec![],
+                        state: ElementState::Hypothesis,
+                        provenance: Provenance {
+                            actor: ctx.actor.into(),
+                            ..Default::default()
+                        },
+                    },
+                );
+                fx.added.push(eid.clone());
+                fx.touched.insert(ElementId::from(eid.clone()));
+                if let Some(sz) = size {
+                    let cid = next_id(scene, "c_");
+                    insert_constraint(
+                        scene,
+                        cid,
+                        &eid,
+                        "size",
+                        None,
+                        sz.clone(),
+                        Priority::Required,
+                        ctx.actor,
+                    );
+                }
+                if let Some(at) = at {
+                    let mut params = at.clone();
+                    if let Value::Object(m) = &mut params {
+                        m.insert("absolute_override".into(), Value::Bool(true));
+                    }
+                    let cid = next_id(scene, "c_");
+                    insert_constraint(
+                        scene,
+                        cid,
+                        &eid,
+                        "absolute",
+                        None,
+                        params,
+                        Priority::Required,
+                        ctx.actor,
+                    );
+                }
+                if fit_content.unwrap_or(false) {
+                    if let Some(t) = text {
+                        let ts = ctx.fonts.measure(t, font_size);
+                        let cid = next_id(scene, "c_");
+                        insert_constraint(
+                            scene,
+                            cid,
+                            &eid,
+                            "size",
+                            None,
+                            json!({"w": ts.w, "h": ts.h, "resolved_from": "fit_content", "metrics": ctx.fonts.version()}),
+                            Priority::Required,
+                            ctx.actor,
+                        );
+                    }
+                }
+            }
+            Op::RemoveElement {
+                id,
+                mode,
+                gate_token,
+            } => {
+                let eid = ElementId::from(id.clone());
+                if !scene.elements.contains_key(&eid) {
+                    return Err(KernelError::UnknownElement(id.clone()));
+                }
+                if mode.as_deref() == Some("hard") {
+                    let target = json!({"id": id});
+                    match ctx.gate.authorize(
+                        ctx.actor,
+                        "hard_delete",
+                        &target,
+                        gate_token.as_deref(),
+                    ) {
+                        GateOutcome::Allowed => {}
+                        GateOutcome::Required { request_id } => {
+                            return Err(KernelError::GateRequired {
+                                request_id,
+                                op: "hard_delete".into(),
+                                target,
+                            });
+                        }
+                        GateOutcome::Denied { reason } => {
+                            return Err(reject(format!("gate denied: {reason}"), vec![]));
+                        }
+                    }
+                }
+                scene.elements.remove(&eid);
+                // 清理引用该元素的约束（不静默：记入 diff.removed）。
+                let dangling: Vec<ConstraintId> = scene
+                    .constraints
+                    .iter()
+                    .filter(|(_, c)| c.subject == *id || c.object.as_deref() == Some(id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in dangling {
+                    scene.constraints.remove(&k);
+                }
+                anchors.remove(&eid);
+                fx.removed.push(id.clone());
+                fx.touched.insert(eid);
+            }
+            Op::SetConstraint {
+                id,
+                subject,
+                kind,
+                object,
+                params,
+                priority,
+            } => {
+                let cid = id.clone().unwrap_or_else(|| next_id(scene, "c_"));
+                let mut p = params.clone().unwrap_or(json!({}));
+                let mut k = kind.clone();
+                if kind == "fit_content" {
+                    // kernel 同步解析 fit_content（字体度量是同步依赖，C-03）。
+                    let text = p
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .or_else(|| {
+                            scene
+                                .elements
+                                .get(&ElementId::from(subject.clone()))
+                                .and_then(|e| {
+                                    e.payload
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .map(String::from)
+                                })
+                        });
+                    let t = text.ok_or_else(|| reject("fit_content requires text", vec![]))?;
+                    let fs = p.get("font_size").and_then(Value::as_f64).unwrap_or(12.0);
+                    let ts = ctx.fonts.measure(&t, fs);
+                    p = json!({"w": ts.w, "h": ts.h, "resolved_from": "fit_content", "metrics": ctx.fonts.version()});
+                    k = "size".into();
+                }
+                insert_constraint(
+                    scene,
+                    cid,
+                    subject,
+                    &k,
+                    object.clone(),
+                    p,
+                    priority.unwrap_or(Priority::Required),
+                    ctx.actor,
+                );
+                fx.touched.insert(ElementId::from(subject.clone()));
+            }
+            Op::RemoveConstraint { id } => {
+                scene.constraints.remove(&ConstraintId::from(id.clone()));
+            }
+            Op::Anchor { id, anchored } => {
+                let eid = ElementId::from(id.clone());
+                if !scene.elements.contains_key(&eid) {
+                    return Err(KernelError::UnknownElement(id.clone()));
+                }
+                if anchored.unwrap_or(true) {
+                    anchors.insert(eid);
+                } else {
+                    anchors.remove(&eid);
+                }
+            }
+            Op::Resize { id, w, h } => {
+                if !scene.elements.contains_key(&ElementId::from(id.clone())) {
+                    return Err(KernelError::UnknownElement(id.clone()));
+                }
+                let cid = format!("c_size_{id}");
+                let mut p = json!({});
+                if let Some(w) = w {
+                    p["w"] = w.clone();
+                }
+                if let Some(h) = h {
+                    p["h"] = h.clone();
+                }
+                insert_constraint(
+                    scene,
+                    cid,
+                    id,
+                    "size",
+                    None,
+                    p,
+                    Priority::Required,
+                    ctx.actor,
+                );
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::Move { id, dx, dy } => {
+                let eid = ElementId::from(id.clone());
+                let cur = ctx.values.get(&eid).copied().unwrap_or_default();
+                let nx = cur.x + dx.unwrap_or(0.0);
+                let ny = cur.y + dy.unwrap_or(0.0);
+                // 更新现有 absolute 约束；无则创建（逃生舱，标记 absolute_override）。
+                let existing = scene
+                    .constraints
+                    .iter()
+                    .find(|(_, c)| c.subject == *id && c.kind == "absolute")
+                    .map(|(k, _)| k.clone());
+                let cid = existing
+                    .map(|c| c.0)
+                    .unwrap_or_else(|| next_id(scene, "c_"));
+                let mut p = json!({"x": nx, "y": ny, "absolute_override": true});
+                if let Some(old) = scene.constraints.get(&ConstraintId::from(cid.clone())) {
+                    if let Value::Object(m) = &old.params {
+                        for (k, v) in m {
+                            if k != "x" && k != "y" {
+                                p[k] = v.clone();
+                            }
+                        }
+                    }
+                }
+                insert_constraint(
+                    scene,
+                    cid,
+                    id,
+                    "absolute",
+                    None,
+                    p,
+                    Priority::Required,
+                    ctx.actor,
+                );
+                fx.touched.insert(eid);
+            }
+            Op::SetStyle { id, style } => {
+                let el = get_el(scene, id)?;
+                if let Value::Object(m) = style {
+                    for (k, v) in m {
+                        el.style_resolved.insert(k.clone(), v.clone());
+                    }
+                }
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::SetSemanticRole {
+                id,
+                role,
+                description,
+            } => {
+                let el = get_el(scene, id)?;
+                el.semantic_role = role.clone();
+                el.role_description = description.clone();
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::Placeholder { id, role, hint } => {
+                let eid = id.clone().unwrap_or_else(|| next_id(scene, "el_"));
+                scene.elements.insert(
+                    ElementId::from(eid.clone()),
+                    Element {
+                        id: ElementId::from(eid.clone()),
+                        kind: ElementType::Shape,
+                        parent: None,
+                        layer: "content".into(),
+                        z: scene.elements.len() as i64,
+                        semantic_role: role.clone(),
+                        role_description: hint.clone(),
+                        style_resolved: BTreeMap::new(),
+                        theme_ref: None,
+                        payload: json!({"hint": hint}),
+                        constraints: vec![],
+                        state: ElementState::Placeholder,
+                        provenance: Provenance {
+                            actor: ctx.actor.into(),
+                            ..Default::default()
+                        },
+                    },
+                );
+                fx.added.push(eid.clone());
+                fx.touched.insert(ElementId::from(eid));
+            }
+            Op::SetMode { mode } => {
+                scene.mode = *mode;
+            }
+            Op::Freeze {
+                targets,
+                reason,
+                evidence,
+                override_reason,
+            } => {
+                for t in targets {
+                    // C-04：证据必须匹配当前内容指纹。
+                    if let Some(rid) = evidence {
+                        let report_id = ReportId::from(rid.clone());
+                        let (entry, _report) =
+                            ctx.evidence.by_report(&report_id).ok_or_else(|| {
+                                KernelError::EvidenceStale {
+                                    report: rid.clone(),
+                                }
+                            })?;
+                        let fp = target_fingerprint(scene, t)
+                            .ok_or_else(|| KernelError::UnknownElement(t.clone()))?;
+                        let join = ctx.evidence.join(t, &fp);
+                        if join.status != strocasso_evidence::JoinStatus::Matched
+                            || join.entry.as_ref().map(|e| e.content_key) != Some(entry.content_key)
+                        {
+                            return Err(KernelError::EvidenceStale {
+                                report: rid.clone(),
+                            });
+                        }
+                    } else if override_reason.is_none() {
+                        return Err(KernelError::DeclaredOnlyFreeze);
+                    }
+                    let prov = Provenance {
+                        actor: ctx.actor.into(),
+                        reason: Some(if let Some(ov) = override_reason {
+                            format!("{reason} [override: {ov}]")
+                        } else {
+                            reason.clone()
+                        }),
+                        evidence: evidence.iter().map(|r| ReportId::from(r.clone())).collect(),
+                        ..Default::default()
+                    };
+                    if let Some(el) = scene.elements.get_mut(&ElementId::from(t.clone())) {
+                        el.state = ElementState::Frozen;
+                        el.provenance = prov;
+                    } else if let Some(st) = scene.strokes.get_mut(&StrokeId::from(t.clone())) {
+                        st.state = StrokeState::Frozen;
+                        st.provenance = prov;
+                    } else {
+                        return Err(KernelError::UnknownElement(t.clone()));
+                    }
+                    fx.touched.insert(ElementId::from(t.clone()));
+                }
+            }
+            Op::SetStrokeGeometry { id, control_points } => {
+                let st = scene
+                    .strokes
+                    .get_mut(&StrokeId::from(id.clone()))
+                    .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
+                st.geometry.control_points = control_points.clone();
+            }
+            Op::Group { id, ids, role } => {
+                let gid = id.clone().unwrap_or_else(|| next_id(scene, "el_"));
+                scene.elements.insert(
+                    ElementId::from(gid.clone()),
+                    Element {
+                        id: ElementId::from(gid.clone()),
+                        kind: ElementType::Group,
+                        parent: None,
+                        layer: "content".into(),
+                        z: scene.elements.len() as i64,
+                        semantic_role: role.clone().unwrap_or_else(|| "group".into()),
+                        role_description: None,
+                        style_resolved: BTreeMap::new(),
+                        theme_ref: None,
+                        payload: Value::Null,
+                        constraints: vec![],
+                        state: ElementState::Resolved,
+                        provenance: Provenance {
+                            actor: ctx.actor.into(),
+                            ..Default::default()
+                        },
+                    },
+                );
+                for m in ids {
+                    let el = get_el(scene, m)?;
+                    el.parent = Some(ElementId::from(gid.clone()));
+                    fx.touched.insert(ElementId::from(m.clone()));
+                }
+                fx.added.push(gid.clone());
+                fx.touched.insert(ElementId::from(gid));
+            }
+        }
+    }
+    Ok(fx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_constraint(
+    scene: &mut Scene,
+    cid: String,
+    subject: &str,
+    kind: &str,
+    object: Option<String>,
+    params: Value,
+    priority: Priority,
+    actor: &str,
+) {
+    scene.constraints.insert(
+        ConstraintId::from(cid.clone()),
+        Constraint {
+            id: ConstraintId::from(cid),
+            kind: kind.into(),
+            subject: subject.into(),
+            object,
+            params,
+            priority,
+            stay: false,
+            status: ConstraintStatus::Satisfied,
+            provenance: Provenance {
+                actor: actor.into(),
+                ..Default::default()
+            },
+        },
+    );
+}
+
+/// C-04：目标当前内容指纹。stroke → geometry+dynamics+brush；element → 整体 canonical。
+pub fn target_fingerprint(scene: &Scene, target: &str) -> Option<ContentKey> {
+    if let Some(st) = scene.strokes.get(&StrokeId::from(target)) {
+        return st.content_fingerprint().ok();
+    }
+    if let Some(el) = scene.elements.get(&ElementId::from(target)) {
+        return content_key(el).ok();
+    }
+    None
+}

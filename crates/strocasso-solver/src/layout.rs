@@ -165,6 +165,24 @@ impl LayoutSolver {
         &self.canvas
     }
 
+    /// kernel 集成：重建求解器后，约束应用前，将上次解注入为 stay 目标（跨事务稳定性）。
+    pub fn seed_values(&mut self, id: &ElementId, rect: &Rect) -> Result<(), SolveError> {
+        let vs = self
+            .vars
+            .get(id)
+            .ok_or_else(|| SolveError::UnknownReference {
+                reference: id.to_string(),
+            })?;
+        for (a, v) in vs.all() {
+            self.solver
+                .suggest_value(v, rect.get(a))
+                .map_err(|e| SolveError::Internal(format!("{e:?}")))?;
+        }
+        // 位移基准同步为注入值：重建求解器后 changed 只反映本次真实移动。
+        self.last.insert(id.clone(), *rect);
+        Ok(())
+    }
+
     fn stay_strength(&self, id: &ElementId) -> f64 {
         if self.anchors.contains(id) {
             STRONG

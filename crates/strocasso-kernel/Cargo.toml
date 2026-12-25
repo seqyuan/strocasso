@@ -1,6 +1,6 @@
 [package]
 name = "strocasso-kernel"
-description = "Strocasso kernel: scene authority, commit DAG, transactions, describe (A0 stub)"
+description = "Strocasso kernel: scene authority, commit DAG + head CAS, apply_ops, idempotency, describe single-source (C-03/06/07/12/13/14/15/17)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,13 @@ rust-version.workspace = true
 
 [dependencies]
 strocasso-types = { path = "../strocasso-types" }
+strocasso-solver = { path = "../strocasso-solver" }
+strocasso-fonts = { path = "../strocasso-fonts" }
+strocasso-evidence = { path = "../strocasso-evidence" }
+strocasso-gate = { path = "../strocasso-gate" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

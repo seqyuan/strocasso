@@ -1,108 +1,525 @@
-//! 行为层契约测试骨架（ADR-0004：先写为 ignored，CI 绿、红测试可追踪）。
-//! 每个测试引用 contracts.md 编号；实现落地即去 ignore。
-//! 列出全部待实现契约：cargo test -p strocasso-kernel -- --ignored
+//! 行为层契约测试。编号引用 contracts.md。
+//! A0 转绿：C-03/04/06/07/08/12/13/14/15/17。
+//! 仍 ignored（后续里程碑）：C-05(A2) / C-11(A1a) / C-16(A1b) / C-18(A2)。
 
+use serde_json::{json, Value};
+use std::sync::Arc;
+use strocasso_evidence::{EvidenceStore, InMemoryEvidence, NoopEvidence};
+use strocasso_fonts::StubMetrics;
+use strocasso_gate::LocalGateStub;
+use strocasso_kernel::{BranchOp, Kernel, KernelError, Op};
+use strocasso_types::*;
+
+fn op(v: Value) -> Op {
+    serde_json::from_value(v).unwrap()
+}
+
+fn canvas() -> Canvas {
+    Canvas {
+        w: 1200.0,
+        h: 800.0,
+        unit: "px".into(),
+    }
+}
+
+fn kernel_with(evidence: Arc<dyn EvidenceStore>) -> Kernel {
+    Kernel::new(
+        dag_empty_scene(),
+        Arc::new(StubMetrics),
+        evidence,
+        Arc::new(LocalGateStub::new()),
+    )
+}
+
+fn dag_empty_scene() -> Scene {
+    strocasso_kernel::dag::empty_scene("s_001", canvas())
+}
+
+fn kernel() -> Kernel {
+    kernel_with(Arc::new(InMemoryEvidence::new()))
+}
+
+fn add_main(k: &mut Kernel) {
+    k.apply_ops(
+        "llm_actor",
+        "建立主图",
+        vec![
+            op(json!({"op": "add_element", "id": "el_main", "role": "main_plot", "type": "shape",
+                      "size": {"w": "70%canvas.w", "h": "70%canvas.h"}, "at": {"x": 180, "y": 120}})),
+            op(json!({"op": "anchor", "id": "el_main"})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+}
+
+/// C-03：describe 单源 + 降级。无 Render/无证据时结构查询不阻塞。
 #[test]
-#[ignore = "A0: C-03 describe 降级未实现"]
 fn c03_describe_degrades_without_render() {
-    // describe 默认不触发 Render；Render 不可用 → not_computed；
-    // Evidence 不可用 → not_measured；结构查询不被阻塞。
-    todo!()
+    let mut k = kernel_with(Arc::new(NoopEvidence));
+    add_main(&mut k);
+    let d = k.describe(Lod::Relations, true);
+    assert!(!d.layout_summary.is_empty(), "layout_summary 始终可用");
+    assert!(
+        d.warnings.iter().any(|w| w.contains("not_computed")),
+        "Render 不可用 → computed 降级标记"
+    );
+    // 结构查询不被阻塞：无 render backend 仍返回完整 solver_facts。
+    let d2 = k.describe(Lod::Full, false);
+    assert!(!d2.elements.is_empty());
 }
 
+/// C-04：freeze 校验证据内容键；内容变化后旧证据 stale。
 #[test]
-#[ignore = "A2: C-04 freeze 内容键校验未实现"]
 fn c04_freeze_validates_content_key() {
-    // freeze 引用 report_id 时校验证据内容键仍匹配当前内容，
-    // 否则要求重测或显式 override；旧证据标 stale_for_current_content。
-    todo!()
+    let evidence = Arc::new(InMemoryEvidence::new());
+    let mut scene = dag_empty_scene();
+    scene
+        .strokes
+        .insert(StrokeId::from("st_012"), sample_stroke());
+    let mut k = Kernel::new(
+        scene,
+        Arc::new(StubMetrics),
+        evidence.clone(),
+        Arc::new(LocalGateStub::new()),
+    );
+
+    let fp = k.scene().strokes[&StrokeId::from("st_012")]
+        .content_fingerprint()
+        .unwrap();
+    let key = evidence_key(&fp, &json!({"mode": "line_only"}), "sketchclf_v2", Some(1)).unwrap();
+    let entry = EvidenceEntry::new(
+        key,
+        "st_012",
+        EvidenceKind::Measured,
+        "sketchclf_v2",
+        Some(1),
+        "object://e/cr_1",
+        k.head(),
+        ReplayPolicy::Recompute,
+    )
+    .unwrap();
+    evidence
+        .put(
+            entry,
+            json!({"report_id": "cr_1", "ambiguity_entropy": 0.91}),
+            &fp,
+        )
+        .unwrap();
+
+    // 证据匹配 → freeze 成功。
+    k.apply_ops(
+        "llm_actor", "冻结多义",
+        vec![op(json!({"op": "freeze", "targets": ["st_012"], "reason": "保留多义", "evidence": "cr_1"}))],
+        None, None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("st_012")].state,
+        StrokeState::Frozen
+    );
+
+    // 内容变化 → 旧证据 stale → 拒绝。
+    k.apply_ops(
+        "llm_actor", "改几何",
+        vec![op(json!({"op": "set_stroke_geometry", "id": "st_012", "control_points": [[0.9, 0.9], [0.8, 0.8]]}))],
+        None, None,
+    )
+    .unwrap();
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "再冻结",
+            vec![op(
+                json!({"op": "freeze", "targets": ["st_012"], "reason": "r", "evidence": "cr_1"}),
+            )],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, KernelError::EvidenceStale { .. }),
+        "got {err:?}"
+    );
 }
+
+/// C-06：幂等重试语义。
+#[test]
+fn c06_idempotent_retry_semantics() {
+    let mut k = kernel();
+    let ops = vec![op(
+        json!({"op": "add_element", "id": "el_a", "role": "box", "at": {"x": 10, "y": 20}}),
+    )];
+    let ops_value = serde_json::to_value(&ops).unwrap();
+    let key = IdempotencyKey::new(
+        "llm_actor",
+        SceneId::from("s_001"),
+        ops_value.as_array().unwrap(),
+    )
+    .unwrap();
+    let base = k.head();
+
+    let r1 = k
+        .apply_ops(
+            "llm_actor",
+            "t",
+            ops.clone(),
+            Some(base.clone()),
+            Some(key.clone()),
+        )
+        .unwrap();
+    assert_eq!(r1.status, TxStatus::Committed);
+
+    // 响应丢失后重试：同键同 ops，base 已过期 → 返回原结果 + current_head。
+    let r2 = k
+        .apply_ops(
+            "llm_actor",
+            "t",
+            ops.clone(),
+            Some(base.clone()),
+            Some(key.clone()),
+        )
+        .unwrap();
+    assert_eq!(r2.result_commit, r1.result_commit, "同键同 ops 返回原结果");
+    assert_eq!(
+        r2.current_head,
+        Some(k.head()),
+        "附 current_head 供客户端重规划"
+    );
+
+    // 同键不同 ops（伪造 ops_hash）→ 拒绝 reuse。
+    let forged = IdempotencyKey {
+        actor: "llm_actor".into(),
+        scene: SceneId::from("s_001"),
+        ops_hash: ContentKey::from_bytes(b"different-ops"),
+    };
+    let err = k
+        .apply_ops("llm_actor", "t", ops, Some(base), Some(forged))
+        .unwrap_err();
+    assert!(matches!(err, KernelError::IdempotencyKeyReuse));
+}
+
+/// C-07：证据写入不移动 head、不失效并发 base。
+#[test]
+fn c07_evidence_write_does_not_move_head() {
+    let evidence = Arc::new(InMemoryEvidence::new());
+    let mut k = kernel_with(evidence.clone());
+    add_main(&mut k);
+    let head = k.head();
+
+    let fp = ContentKey::from_bytes(b"some-content");
+    let entry = EvidenceEntry::new(
+        ContentKey::from_bytes(b"key"),
+        "el_main",
+        EvidenceKind::Measured,
+        "sketchclf_v2",
+        None,
+        "object://e/1",
+        head.clone(),
+        ReplayPolicy::Recompute,
+    )
+    .unwrap();
+    evidence
+        .put(entry, json!({"report_id": "cr_x"}), &fp)
+        .unwrap();
+
+    assert_eq!(k.head(), head, "C-07：测量不移动 head");
+    // 并发 base 仍然有效。
+    k.apply_ops(
+        "llm_actor",
+        "后续编辑",
+        vec![op(
+            json!({"op": "add_element", "id": "el_b", "role": "box", "at": {"x": 1, "y": 1}}),
+        )],
+        Some(head),
+        None,
+    )
+    .unwrap();
+}
+
+/// C-08：闸门生命周期（kernel 集成）。
+#[test]
+fn c08_gate_lifecycle() {
+    let mut k = kernel();
+    k.apply_ops(
+        "llm_actor",
+        "t",
+        vec![op(
+            json!({"op": "add_element", "id": "el_x", "role": "box"}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+
+    // 无 token 硬删除 → gate_required + request_id。
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "删",
+            vec![op(
+                json!({"op": "remove_element", "id": "el_x", "mode": "hard"}),
+            )],
+            None,
+            None,
+        )
+        .unwrap_err();
+    let rid = match err {
+        KernelError::GateRequired { request_id, .. } => request_id,
+        other => panic!("expected GateRequired, got {other:?}"),
+    };
+    // agent 自签被拒。
+    assert!(k.gate().approve(&rid, "llm_actor").is_err());
+    // 人工签发 → token。
+    let token = k.gate().approve(&rid, "user").unwrap();
+    k.apply_ops(
+        "llm_actor",
+        "删",
+        vec![op(
+            json!({"op": "remove_element", "id": "el_x", "mode": "hard", "gate_token": token}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!k.scene().elements.contains_key(&ElementId::from("el_x")));
+}
+
+/// C-12：declared-only 不得 freeze；显式 override 可审计。
+#[test]
+fn c12_declared_only_cannot_freeze() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let err = k
+        .apply_ops(
+            "llm_actor",
+            "冻结",
+            vec![op(
+                json!({"op": "freeze", "targets": ["el_main"], "reason": "看起来不错"}),
+            )],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err, KernelError::DeclaredOnlyFreeze));
+
+    k.apply_ops(
+        "llm_actor", "冻结",
+        vec![op(json!({"op": "freeze", "targets": ["el_main"], "reason": "人工确认", "override_reason": "用户口头接受"}))],
+        None, None,
+    )
+    .unwrap();
+    let el = &k.scene().elements[&ElementId::from("el_main")];
+    assert_eq!(el.state, ElementState::Frozen);
+    assert!(
+        el.provenance
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("override"),
+        "override 入审计"
+    );
+}
+
+/// C-13：编辑不重排（kernel 层）。
+#[test]
+fn c13_edit_does_not_rearrange() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let main_before = k
+        .describe(Lod::Full, false)
+        .elements
+        .iter()
+        .find(|e| e.id.0 == "el_main")
+        .unwrap()
+        .bbox_px;
+
+    let r = k.apply_ops(
+        "llm_actor", "加图例",
+        vec![
+            op(json!({"op": "add_element", "id": "el_legend", "role": "legend", "size": {"w": 180, "h": 220}})),
+            op(json!({"op": "set_constraint", "subject": "el_legend", "type": "left_of", "object": "el_main",
+                      "params": {"gap": 12, "align": "top"}, "priority": "required"})),
+        ],
+        None, None,
+    )
+    .unwrap();
+    assert!(
+        !r.solver_facts
+            .moved_by_solver
+            .iter()
+            .any(|m| m.starts_with("el_main")),
+        "C-13：主图不得被动移动"
+    );
+    let main_after = k
+        .describe(Lod::Full, false)
+        .elements
+        .iter()
+        .find(|e| e.id.0 == "el_main")
+        .unwrap()
+        .bbox_px;
+    assert_eq!(main_before, main_after);
+}
+
+/// C-14：错误契约（kernel 层）——原子拒绝 + repair_options，状态不变。
+#[test]
+fn c14_rejection_has_repair_options() {
+    let mut k = kernel();
+    k.apply_ops(
+        "llm_actor",
+        "t",
+        vec![op(
+            json!({"op": "add_element", "id": "el_a", "role": "box", "at": {"x": 10}}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let head = k.head();
+    let err = k.apply_ops(
+        "llm_actor", "冲突",
+        vec![op(json!({"op": "set_constraint", "subject": "el_a", "type": "absolute", "params": {"x": 20}, "priority": "required"}))],
+        None, None,
+    )
+    .unwrap_err();
+    match err {
+        KernelError::Rejected { repair_options, .. } => assert!(!repair_options.is_empty()),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    assert_eq!(k.head(), head, "C-14：拒绝后状态不变");
+}
+
+/// C-15：导入消毒。
+#[test]
+fn c15_import_sanitize() {
+    let mut scene = serde_json::to_value(dag_empty_scene()).unwrap();
+    scene["elements"] = json!({});
+    // 脚本样内容拒绝。
+    let mut evil = scene.clone();
+    evil["semantic_index"] = json!({"x": "<script>alert(1)</script>"});
+    assert!(matches!(
+        Kernel::import_scene(evil),
+        Err(KernelError::Sanitize(_))
+    ));
+    // 控制字符剥离。
+    let mut ctrl = scene.clone();
+    ctrl["process_archive"] = json!("archive/\u{0007}x.jsonl");
+    let ok = Kernel::import_scene(ctrl).unwrap();
+    assert!(!ok.process_archive.contains('\u{0007}'));
+    // 合法场景通过。
+    assert!(Kernel::import_scene(scene).is_ok());
+}
+
+/// C-17：缓存不是权威——重建后描述一致。
+#[test]
+fn c17_cache_not_authority() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let d1 = canonical_bytes(&k.describe(Lod::Full, false)).unwrap();
+    k.rebuild_cache();
+    let d2 = canonical_bytes(&k.describe(Lod::Full, false)).unwrap();
+    assert_eq!(d1, d2, "C-17：从 DAG 状态重建一致");
+}
+
+/// 分支/回滚冒烟（A3 完整契约前的最小行为）。
+#[test]
+fn branch_and_rollback_smoke() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let head = k.head();
+    k.apply_ops(
+        "llm_actor",
+        "t",
+        vec![op(
+            json!({"op": "add_element", "id": "el_b", "role": "box", "at": {"x": 5, "y": 5}}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(k.scene().elements.contains_key(&ElementId::from("el_b")));
+    k.branch_op("llm_actor", BranchOp::Rollback { commit: k.head() })
+        .unwrap();
+    assert!(!k.scene().elements.contains_key(&ElementId::from("el_b")));
+    assert_eq!(k.head(), head);
+    k.branch_op(
+        "llm_actor",
+        BranchOp::Branch {
+            name: "alt".into(),
+            from: Some(head.clone()),
+        },
+    )
+    .unwrap();
+}
+
+// ---- 后续里程碑（保持 ignored，ADR-0004）----
 
 #[test]
 #[ignore = "A2: C-05 变更型 job 三分支未实现"]
 fn c05_mutation_job_three_branches() {
-    // pin base + 依赖闭包；(a) committed (b) reapply_on_new_head（重验约束，
-    // 新冲突转 stale）(c) stale_rejected；不得静默提交。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-06 幂等重试语义未实现"]
-fn c06_idempotent_retry_semantics() {
-    // 同键同 ops 返原结果；同键异 ops/scene 拒绝 idempotency_key_reuse；
-    // 异 base 同键返原结果 + current_head。
-    todo!()
-}
-
-#[test]
-#[ignore = "A2: C-07 证据写入不移动 head 未实现"]
-fn c07_evidence_write_does_not_move_head() {
-    // 证据写入前后 head 不变、并发 base 不失效、渲染缓存不失效。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-08 闸门生命周期未实现"]
-fn c08_gate_lifecycle() {
-    // 无 token → gate_required + request_id；审批状态机；token 单次 nonce；
-    // agent 不得自签/修改策略；拒绝也审计。
     todo!()
 }
 
 #[test]
 #[ignore = "A1a: C-11 图表 detached 未实现"]
 fn c11_chart_detached_survives_regen() {
-    // 再生成前检查约束引用；detached 保留约束幸存；
-    // 被覆盖元素有外部约束 → placeholder/warning，不静默删除。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-12 declared-only freeze 禁止未实现"]
-fn c12_declared_only_cannot_freeze() {
-    // freeze 感知依据必须 measured/judged 或显式 override（审计）。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-13 stay 稳定性未实现"]
-fn c13_edit_does_not_rearrange() {
-    // 加图例不移动主图；未触碰元素位移=0；moved_by_solver 报告。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-14 错误契约未实现"]
-fn c14_rejection_has_repair_options() {
-    // 原子拒绝 + conflicts + explanation + repair_options；环检测。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-15 导入消毒未实现"]
-fn c15_import_sanitize() {
-    // 外部 scene.json 不可信数据处理。
     todo!()
 }
 
 #[test]
 #[ignore = "A1b: C-16 手势合并未实现"]
 fn c16_gesture_coalescing() {
-    // 一次拖拽一个 commit；WS 预览非权威。
-    todo!()
-}
-
-#[test]
-#[ignore = "A0: C-17 缓存非权威未实现"]
-fn c17_cache_not_authority() {
-    // 删除全部缓存后从 commit DAG 重建一致。
     todo!()
 }
 
 #[test]
 #[ignore = "A2: C-18 diffusion 回写内容层未实现"]
 fn c18_diffusion_writeback_content_only() {
-    // 回写只含 source/artifact_ref/provenance/affected_regions；
-    // measured/confidence 入证据库。
     todo!()
+}
+
+// ---- fixtures ----
+
+fn sample_stroke() -> Stroke {
+    Stroke {
+        id: StrokeId::from("st_012"),
+        geometry: Geometry {
+            kind: GeometryKind::Bezier,
+            control_points: vec![[0.31, 0.22], [0.4, 0.5], [0.6, 0.7]],
+            closure: Closure::Open,
+        },
+        dynamics: Dynamics {
+            speed_profile: "fast_start_slow_end".into(),
+            pressure_profile: "taper".into(),
+            jitter: 0.3,
+            breaks: vec![],
+            retrace: false,
+            overshoot: 0.1,
+        },
+        brush: Brush {
+            prior: "hand_v3.1".into(),
+            seed: 1234,
+        },
+        semantic_candidates: vec![SemanticCandidate {
+            role: "back_contour".into(),
+            plausibility: 0.62,
+        }],
+        intent: StrokeIntent {
+            tension: "taut".into(),
+            economy: "high".into(),
+            ambiguity: "high".into(),
+        },
+        economy_cost: EconomyCost {
+            total: 1.8,
+            n_ctrl: 6,
+            arc_norm: 0.31,
+            curv_energy: 0.44,
+        },
+        state: StrokeState::Hypothesis,
+        layer: "content".into(),
+        z: 2,
+        parent: None,
+        provenance: Provenance::default(),
+    }
 }

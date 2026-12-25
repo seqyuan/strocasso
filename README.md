@@ -12,8 +12,8 @@
 | 里程碑 | 状态 |
 |---|---|
 | v0.6.1 契约一致性修订（文档 + contracts.md + 类型 + schema） | ✅ 完成 |
-| A0 形态 A：strocasso-solver（C-13/C-14 求解器层绿） | ✅ 完成 |
-| A0 形态 A：fonts / kernel / render / mcp / cli / gate stub | 🚧 进行中 |
+| A0 形态 A：solver / fonts / evidence / gate / kernel（10 行为契约绿） | ✅ 完成 |
+| A0 形态 A：render / mcp / cli（A0 冒烟） | 🚧 进行中 |
 | A0.5 盲回路证伪实验 | ⬜ |
 | A1a 内核深化 / A1b 接口按需 | ⬜ |
 

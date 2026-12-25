@@ -63,7 +63,7 @@ pub struct Commit {
 }
 
 /// C-06：幂等键绑定 (actor, scene, ops_hash)，构造即绑定，无法伪造单字段键。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 pub struct IdempotencyKey {
     pub actor: String,
     pub scene: SceneId,
