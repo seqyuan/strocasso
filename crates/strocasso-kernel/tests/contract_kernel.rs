@@ -1180,3 +1180,72 @@ fn p3_fit_content_metrics_v1_and_pin() {
         "metrics 版本迁移必须改变 fit_content scene_hash"
     );
 }
+
+// ===== P4：全传递依赖闭包（v1 一跳 → v2 不动点）=====
+
+fn chain_kernel() -> Kernel {
+    let mut k = kernel();
+    k.apply_ops(
+        "llm_actor",
+        "链",
+        vec![
+            op(json!({"op": "add_element", "id": "el_a", "role": "a", "at": {"x": 10, "y": 10}, "size": {"w": 50, "h": 50}})),
+            op(json!({"op": "add_element", "id": "el_b", "role": "b", "size": {"w": 50, "h": 50}})),
+            op(json!({"op": "add_element", "id": "el_c", "role": "c", "size": {"w": 50, "h": 50}})),
+            op(json!({"op": "add_element", "id": "el_d", "role": "d", "size": {"w": 50, "h": 50}})),
+            // 约束 ID 字典序与链序相反：单遍扫描必漏远端，闭包须到不动点。
+            op(json!({"op": "set_constraint", "id": "c_1cd", "subject": "el_c", "type": "left_of", "object": "el_d", "params": {"gap": 10}, "priority": "required"})),
+            op(json!({"op": "set_constraint", "id": "c_2bc", "subject": "el_b", "type": "left_of", "object": "el_c", "params": {"gap": 10}, "priority": "required"})),
+            op(json!({"op": "set_constraint", "id": "c_3ab", "subject": "el_a", "type": "left_of", "object": "el_b", "params": {"gap": 10}, "priority": "required"})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    k
+}
+
+/// 传递闭包：a 的闭包含两跳外的 d；确定性排序。
+#[test]
+fn p4_dependency_closure_transitive() {
+    let k = chain_kernel();
+    let closure = k.dependency_closure(&[ElementId::from("el_a")]);
+    let ids: Vec<String> = closure.iter().map(|e| e.0.clone()).collect();
+    assert_eq!(ids, vec!["el_a", "el_b", "el_c", "el_d"]);
+    // 中间种子同样展开两端。
+    let mid = k.dependency_closure(&[ElementId::from("el_b")]);
+    let mids: Vec<String> = mid.iter().map(|e| e.0.clone()).collect();
+    assert_eq!(mids, vec!["el_a", "el_b", "el_c", "el_d"]);
+}
+
+/// C-05 强化：闭包远端（两跳外）变更 → stale_rejected（v1 一跳会漏）。
+#[test]
+fn c05_mutation_stale_via_transitive_closure() {
+    use strocasso_kernel::{MutationOutcome, MutationSpec};
+    let mut k = chain_kernel();
+    let base = k.head();
+    let closure = k.dependency_closure(&[ElementId::from("el_a")]);
+    // 远端 el_d 变更（a 的两跳外）。
+    k.apply_ops(
+        "other_actor",
+        "远端编辑",
+        vec![op(json!({"op": "resize", "id": "el_d", "w": 80}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let spec = MutationSpec {
+        actor: "worker".into(),
+        intent: "t".into(),
+        base_commit: base,
+        closure,
+        ops: vec![op(
+            json!({"op": "set_style", "id": "el_a", "style": {"fill": "#ff0000"}}),
+        )],
+    };
+    let out = k.apply_mutation(spec);
+    assert!(
+        matches!(out, MutationOutcome::StaleRejected { .. }),
+        "传递闭包成员变更必须 stale: {out:?}"
+    );
+}

@@ -143,7 +143,7 @@ types  ✗→ 任何内部 crate
 | C-02 | c02_source_tag_roundtrip | — | v0.6.1 |
 | C-03 | kernel::c03_describe_degrades_without_render | — | A0 ✅ |
 | C-04 | c04_stroke_fingerprint_tracks_content / kernel::c04_freeze_validates_content_key / kernel::c04_critique_stale_after_content_change | — | A0/B0 ✅ |
-| C-05 | kernel::c05_mutation_job_three_branches / jobs::mutation_smoke | — | A2 ✅ |
+| C-05 | kernel::c05_mutation_job_three_branches / jobs::mutation_smoke / kernel::c05_mutation_stale_via_transitive_closure / kernel::p4_dependency_closure_transitive | — | A2/P4 ✅ |
 | C-06 | c06_idempotency_key_binding / kernel::c06_idempotent_retry_semantics | — | A0 ✅ |
 | C-07 | kernel::c07_evidence_write_does_not_move_head / kernel::c07_critique_does_not_move_head | — | A0/B0 ✅ |
 | C-08 | c08_approval_state_machine / gate::c08_lifecycle / kernel::c08_gate_lifecycle | — | A0 ✅ |

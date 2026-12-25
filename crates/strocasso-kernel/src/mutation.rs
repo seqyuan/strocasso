@@ -44,19 +44,26 @@ impl MutationOutcome {
 }
 
 impl Kernel {
-    /// 依赖闭包 v1：种子元素 + 约束一跳邻居（全传递闭包后续）。
+    /// 依赖闭包 v2：种子 + 约束引用全传递闭包（BFS 到不动点，与约束 ID 序无关）。
+    /// 确定性：BTreeSet 输出升序。
     pub fn dependency_closure(&self, seeds: &[ElementId]) -> Vec<ElementId> {
         let mut set: BTreeSet<ElementId> = seeds.iter().cloned().collect();
-        for c in self.scene().constraints.values() {
-            let subj = ElementId::from(c.subject.clone());
-            let obj = c.object.clone().map(ElementId::from);
-            if set.contains(&subj) {
-                if let Some(o) = obj {
-                    set.insert(o);
+        let mut frontier: Vec<ElementId> = set.iter().cloned().collect();
+        while let Some(id) = frontier.pop() {
+            for c in self.scene().constraints.values() {
+                let subj = ElementId::from(c.subject.clone());
+                let obj = c.object.clone().map(ElementId::from);
+                if subj == id {
+                    if let Some(o) = &obj {
+                        if set.insert(o.clone()) {
+                            frontier.push(o.clone());
+                        }
+                    }
                 }
-            } else if let Some(o) = &obj {
-                if set.contains(o) {
-                    set.insert(subj.clone());
+                if let Some(o) = &obj {
+                    if *o == id && set.insert(subj.clone()) {
+                        frontier.push(subj.clone());
+                    }
                 }
             }
         }

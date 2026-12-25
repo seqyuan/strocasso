@@ -41,7 +41,7 @@
 | SVG 导出消毒 | ✅ 导入+导出全绿（C-15）：render::export_svg 消毒 + MCP/CLI 闸门导出 | — |
 | A0.5 鲁棒性 | k=1、单模型（qwen4-max）、30 fixtures | k=3 多数表决 + 跨模型复现（可选） |
 | 冲突诊断 | 贪心移除 v1（单移除可解集） | IIS 精化 v2（open_questions #3） |
-| 依赖闭包 | 一跳邻居 | 全传递闭包 |
+| 依赖闭包 | ✅ 全传递闭包（BFS 不动点，与约束 ID 序无关） | — |
 | Track B B0 | 测量层完成：CLIP 内环 + VLM 外环 + 域差校准；B1+ 未启动 | ADR-0006；eval/results/b0_report.md |
 
 ---
