@@ -18,7 +18,7 @@
 
 ## 1. 实现状态（截至 v0.7）
 
-**78 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 22 commits（含 Track B B0 测量层）。
+**85 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。** 24 commits（含 Track B B0 测量层 + P3 字体实装）。
 
 | 里程碑 | 状态 | 关键验证 |
 |---|---|---|
@@ -35,7 +35,7 @@
 
 | 项 | 现状 | 后续 |
 |---|---|---|
-| 字体度量 | `StubMetrics`（metrics_stub_v1，确定性占位） | Inter（OFL）入库 + ttf-parser 实装（open_questions #6） |
+| 字体度量 | ✅ `InterMetrics`（metrics_v1，Inter OFL 内嵌，ttf-parser+rustybuzz，ADR-0008）；StubMetrics 保留测试/回退 | CJK 1em fallback 约定；variations 未暴露 |
 | diffusion worker | `StubDiffusion`（确定性占位产物） | Track B GPU sidecar，走 `DiffusionWorker` trait |
 | 元数据存储 | `state.json` + `gate.json`（原子 tmp+rename） | rusqlite head CAS + 内容寻址对象（存储契约已定义，v0.6 §5.5） |
 | SVG 导出消毒 | 导入消毒已绿（C-15）；SVG 导出尚未实装 | 随 SVG 导出功能落地 |

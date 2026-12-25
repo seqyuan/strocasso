@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use strocasso_evidence::InMemoryEvidence;
-use strocasso_fonts::StubMetrics;
+use strocasso_fonts::InterMetrics;
 use strocasso_gate::{Gate, LocalGateStub};
 use strocasso_kernel::{Kernel, Op};
 use strocasso_render::HeadlessRenderer;
@@ -127,7 +127,7 @@ fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Kernel {
         strocasso_evidence::FsEvidenceStore::open(store.join("evidence"))
             .expect("evidence store open"),
     );
-    Kernel::load(store, Arc::new(StubMetrics), evidence, gate)
+    Kernel::load(store, Arc::new(InterMetrics::new()), evidence, gate)
         .expect("kernel load (run `strocasso init` first)")
         .with_render(Arc::new(HeadlessRenderer::new()))
         .with_critic(critic_backend(store))
@@ -184,7 +184,7 @@ fn main() {
             let scene = strocasso_kernel::dag::empty_scene(&id, Default::default());
             let k = Kernel::new(
                 scene,
-                Arc::new(StubMetrics),
+                Arc::new(InterMetrics::new()),
                 Arc::new(InMemoryEvidence::new()),
                 gate.clone(),
             );

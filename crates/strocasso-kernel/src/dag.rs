@@ -21,7 +21,7 @@ pub struct CommitStore {
 }
 
 impl CommitStore {
-    pub fn new(mut root: Scene) -> Self {
+    pub fn new(mut root: Scene, pinned: PinnedVersions) -> Self {
         let mut store = Self {
             commits: BTreeMap::new(),
             snapshots: BTreeMap::new(),
@@ -39,7 +39,7 @@ impl CommitStore {
             tx_id: None,
             scene_hash: hash,
             seeds: Seeds::default(),
-            pinned_versions: PinnedVersions::default(),
+            pinned_versions: pinned,
         };
         store.commits.insert(id.clone(), commit);
         store.snapshots.insert(id.clone(), (root, BTreeSet::new()));
@@ -81,6 +81,7 @@ impl CommitStore {
         mut scene: Scene,
         anchors: BTreeSet<ElementId>,
         tx_id: TxId,
+        pinned: PinnedVersions,
     ) -> Result<Commit, CasConflict> {
         if self.heads.get(branch) != Some(expected) {
             return Err(CasConflict);
@@ -96,7 +97,7 @@ impl CommitStore {
             tx_id: Some(tx_id),
             scene_hash: hash,
             seeds: Seeds::default(),
-            pinned_versions: PinnedVersions::default(),
+            pinned_versions: pinned,
         };
         self.commits.insert(id.clone(), commit.clone());
         self.snapshots.insert(id.clone(), (scene, anchors));

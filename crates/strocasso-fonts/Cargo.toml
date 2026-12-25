@@ -9,7 +9,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rustybuzz = "0.20.1"
 serde.workspace = true
+sha2.workspace = true
+ttf-parser = "0.25.1"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

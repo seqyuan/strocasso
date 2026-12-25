@@ -9,7 +9,7 @@
 | 3 | cassowary 最小冲突集 | 贪心移除诊断 v1；repair_options 先覆盖常见模式 | 开放（A0） |
 | 4 | T3/Critic ML 生态 | Python sidecar 走 CLI/JSONL 契约；Rust 侧仅 trait 边界（CriticBackend 入 types）；内环 CLIP 零样本 + 外环 qwen4-max VLM | ✅ ADR-0006（B0） |
 | 5 | LLM provider | 已用 pi 配置 alibailian（qwen4-max，OpenAI 兼容，enable_thinking:false，视觉可用）；harness 运行时读 models.json，不硬编码 | ✅ A0.5 已用 |
-| 6 | 字体选择 | Inter（OFL）；hash manifest pin；未入库前用占位度量（metrics_stub_v1） | 开放（A1） |
+| 6 | 字体选择 | ✅ P3 实装：InterVariable.ttf 入库 + metrics_v1（ttf-parser/rustybuzz，ADR-0008）；StubMetrics 保留测试/回退；CJK 1em fallback 约定 | ✅ 已解决 |
 | 7 | 许可/仓库名 | MIT/Apache-2.0 已定；仓库名工作假设 seqyuan/strocasso（mkdocs.yml 已用），待用户确认后同步 Cargo.toml repository | 待确认 |
 | 8 | Go 备选 | 不推荐（确定性渲染栈/类型契约损失）；见 repo-engineering §1.5 | 已判定 |
 | 9 | 元数据存储 | rusqlite（head CAS/去重/审批）+ 内容寻址文件对象；A0 用 state.json | 已判定 |

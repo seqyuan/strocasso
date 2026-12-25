@@ -58,7 +58,7 @@ CLI ──进程内──▶ 组合根 ─────────────�
 |---|---|
 | types | 契约类型：内容（无 measured 字段）/canonical_v1/事件/RenderBackend/CriticBackend/DiffusionWorker |
 | solver | Cassowary 增量布局：优先级/stay/anchor/冲突诊断/环检测（solver_rules_v1） |
-| fonts | FontMetrics trait（当前 StubMetrics，P3 实装 Inter） |
+| fonts | FontMetrics：InterMetrics（metrics_v1，Inter OFL 内嵌，ttf-parser+rustybuzz）+ StubMetrics 回退 |
 | evidence | 内容寻址证据库：put 不返回 CommitId（C-07 类型强制）/join 按当前指纹 |
 | gate | 审批状态机 + 单次 token + agent 不可自签 + 策略预授权（C-08） |
 | kernel | 场景权威：commit DAG/head CAS/apply_ops/幂等/describe 单源/图表展开/手势合并 |

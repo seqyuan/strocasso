@@ -78,6 +78,8 @@ pub struct Kernel {
     evidence: Arc<dyn EvidenceStore>,
     gate: Arc<dyn Gate>,
     fonts: Arc<dyn FontMetrics>,
+    /// P3：字体 pin 随 commit 记录（C-10）；历史 commit 保留各自版本。
+    pinned: PinnedVersions,
     render: Option<Arc<dyn RenderBackend>>,
     critic: Option<Arc<dyn CriticBackend>>,
     last_outcome: Option<SolveOutcome>,
@@ -106,7 +108,12 @@ impl Kernel {
         evidence: Arc<dyn EvidenceStore>,
         gate: Arc<dyn Gate>,
     ) -> Self {
-        let store = CommitStore::new(scene.clone());
+        let pinned = PinnedVersions {
+            font_metrics: Some(fonts.version().to_owned()),
+            font_files: fonts.pin().files,
+            ..Default::default()
+        };
+        let store = CommitStore::new(scene.clone(), pinned.clone());
         let head = store.head("main").unwrap();
         let mut k = Self {
             scene,
@@ -116,6 +123,7 @@ impl Kernel {
             evidence,
             gate,
             fonts,
+            pinned,
             render: None,
             critic: None,
             last_outcome: None,
@@ -328,6 +336,11 @@ impl Kernel {
         self.store.head("main").unwrap()
     }
 
+    /// 当前 head commit（含 pinned_versions，C-10 审计）。
+    pub fn head_commit(&self) -> Commit {
+        self.store.commit(&self.head()).unwrap().clone()
+    }
+
     pub fn gate(&self) -> &dyn Gate {
         self.gate.as_ref()
     }
@@ -461,6 +474,7 @@ impl Kernel {
                 working.clone(),
                 working_anchors.clone(),
                 tx_id.clone(),
+                self.pinned.clone(),
             )
             .map_err(|_| KernelError::Cas)?;
         self.scene = working;
@@ -940,6 +954,11 @@ impl Kernel {
             .map_err(|e| KernelError::Unsupported(e.to_string()))?;
         let p: Persisted =
             serde_json::from_slice(&bytes).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let pinned = PinnedVersions {
+            font_metrics: Some(fonts.version().to_owned()),
+            font_files: fonts.pin().files,
+            ..Default::default()
+        };
         let mut k = Self {
             scene: p.scene,
             anchors: p.anchors,
@@ -948,6 +967,7 @@ impl Kernel {
             evidence,
             gate,
             fonts,
+            pinned,
             render: None,
             critic: None,
             last_outcome: None,

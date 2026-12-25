@@ -1133,3 +1133,50 @@ fn b0_critique_unavailable_degrades_structurally() {
         .unwrap_err();
     assert!(matches!(err2, KernelError::UnknownElement(_)));
 }
+
+/// P3（ADR-0008）：fit_content 走 Inter metrics_v1；commit pin 记录字体哈希；
+/// scene_hash 与 stub 版本不同（版本化迁移，重放回归记录）。
+#[test]
+fn p3_fit_content_metrics_v1_and_pin() {
+    let mut k = Kernel::new(
+        dag_empty_scene(),
+        Arc::new(strocasso_fonts::InterMetrics::new()),
+        Arc::new(InMemoryEvidence::new()),
+        Arc::new(LocalGateStub::new()),
+    );
+    let ops = vec![op(
+        json!({"op": "add_element", "id": "el_title", "role": "title",
+        "type": "text", "text": "季度销量", "fit_content": true}),
+    )];
+    k.apply_ops("llm_actor", "标题", ops.clone(), None, None)
+        .unwrap();
+    let el = &k.scene().elements[&ElementId::from("el_title")];
+    assert_eq!(el.kind, ElementType::Text);
+    // fit_content 解析记录在 size 约束 params（含 metrics 版本）。
+    let c = k
+        .scene()
+        .constraints
+        .values()
+        .find(|c| c.subject == "el_title" && c.kind == "size")
+        .unwrap();
+    assert_eq!(c.params["metrics"], "metrics_v1");
+    assert_eq!(c.params["resolved_from"], "fit_content");
+    let w = c.params["w"].as_f64().unwrap();
+    assert!(
+        (w - 4.0 * 12.0).abs() < 1e-6,
+        "4 CJK × 1em × 12px fallback: {w}"
+    );
+    // commit pin（C-10）：字体版本 + 文件哈希。
+    let pin = k.head_commit().pinned_versions;
+    assert_eq!(pin.font_metrics.as_deref(), Some("metrics_v1"));
+    assert_eq!(pin.font_files.len(), 1);
+    assert_eq!(pin.font_files.values().next().unwrap().len(), 64);
+    // 版本化迁移：同 ops 在 stub 与 Inter 下 scene_hash 不同。
+    let mut ks = kernel();
+    ks.apply_ops("llm_actor", "标题", ops, None, None).unwrap();
+    assert_ne!(
+        k.scene().scene_hash().unwrap(),
+        ks.scene().scene_hash().unwrap(),
+        "metrics 版本迁移必须改变 fit_content scene_hash"
+    );
+}

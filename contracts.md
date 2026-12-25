@@ -148,7 +148,7 @@ types  ✗→ 任何内部 crate
 | C-07 | kernel::c07_evidence_write_does_not_move_head / kernel::c07_critique_does_not_move_head | — | A0/B0 ✅ |
 | C-08 | c08_approval_state_machine / gate::c08_lifecycle / kernel::c08_gate_lifecycle | — | A0 ✅ |
 | C-09 | 架构约束 | — | 持续 |
-| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay / b0_judged_evidence_fetch_only_integration / kernel::b0_critique_replay_deterministic_and_judged_fetch | 跨平台 replay gate | A0/B0 ✅ |
+| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay / b0_judged_evidence_fetch_only_integration / kernel::b0_critique_replay_deterministic_and_judged_fetch / fonts::p3_inter_version_and_pin_match_manifest / kernel::p3_fit_content_metrics_v1_and_pin | 跨平台 replay gate | A0/B0/P3 ✅ |
 | C-11 | kernel::c11_chart_detached_survives_regen / a1a_composite_chart_layout | — | A1a ✅ |
 | C-12 | kernel::c12_declared_only_cannot_freeze / kernel::c12_freeze_with_measured_critique | — | A0/B0 ✅ |
 | C-13 | solver::c13_* / kernel::c13_edit_does_not_rearrange | — | A0 ✅ |

@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use strocasso_evidence::FsEvidenceStore;
-use strocasso_fonts::StubMetrics;
+use strocasso_fonts::InterMetrics;
 use strocasso_gate::{Gate, LocalGateStub};
 use strocasso_jobs::JobManager;
 use strocasso_kernel::{BranchOp, Kernel, Op};
@@ -47,8 +47,13 @@ impl ServerState {
         // B0：证据持久化——judged 工件跨进程重放只取回（C-10）。
         let evidence =
             Arc::new(FsEvidenceStore::open(store.join("evidence")).map_err(|e| e.to_string())?);
-        let mut kernel = Kernel::load(&store, Arc::new(StubMetrics), evidence, gate.clone())
-            .map_err(|e| e.to_json().to_string())?;
+        let mut kernel = Kernel::load(
+            &store,
+            Arc::new(InterMetrics::new()),
+            evidence,
+            gate.clone(),
+        )
+        .map_err(|e| e.to_json().to_string())?;
         if let Some(r) = render {
             kernel = kernel.with_render(r);
         }

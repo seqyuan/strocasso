@@ -1,0 +1,9 @@
+{
+  "metrics_version": "metrics_v1",
+  "files": {
+    "InterVariable.ttf": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  },
+  "source": "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/inter/Inter[opsz,wght].ttf",
+  "license": "OFL-1.1 (OFL.txt)",
+  "instance": "default (wght=400, opsz=14); variations not yet exposed"
+}

@@ -16,14 +16,15 @@
 | [`eval/results/b0_report.md`](eval/results/b0_report.md) | B0 校准：艺术线条 vs QuickDraw 域差 |
 | [`api/mcp_tools.yaml`](api/mcp_tools.yaml) · [`api/cli.md`](api/cli.md) | 接口参考 |
 | [`deploy/form_a.md`](deploy/form_a.md) | 形态 A 部署 |
-| [`docs/adr/`](docs/adr/) | 决策记录 0001–0007 |
+| [`docs/adr/`](docs/adr/) | 决策记录 0001–0008 |
 
 ## 状态
 
 v0.6.1 → A0 → A0.5（通过）→ A1a → A1b → A2 → v0.7 **全部完成**。
-**78 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。**
+**85 测试绿 / 0 失败 / 0 ignored；18 条契约全部有绿测试。**
 Track B **B0 测量层完成**（CLIP 内环 + VLM 外环 + 域差校准，ADR-0006）；B1+ 待启动，独立预算。
 P2 发布工程本地就绪（release/pages/secret-scan/dependabot，ADR-0007）；待远程仓库创建与 push 授权。
+P3 **字体实装完成**（Inter OFL 内嵌 + metrics_v1，ADR-0008）；StubMetrics 保留测试/回退。
 
 ## 快速开始
 
