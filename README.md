@@ -11,8 +11,9 @@
 
 | 里程碑 | 状态 |
 |---|---|
-| v0.6.1 契约类型化（types + schemas + 契约测试骨架） | 🚧 进行中 |
-| A0 形态 A 最小闭环（Kernel/MCP/Renderer/CLI/Gate stub） | ⬜ |
+| v0.6.1 契约一致性修订（文档 + contracts.md + 类型 + schema） | ✅ 完成 |
+| A0 形态 A：strocasso-solver（C-13/C-14 求解器层绿） | ✅ 完成 |
+| A0 形态 A：fonts / kernel / render / mcp / cli / gate stub | 🚧 进行中 |
 | A0.5 盲回路证伪实验 | ⬜ |
 | A1a 内核深化 / A1b 接口按需 | ⬜ |
 

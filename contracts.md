@@ -69,13 +69,13 @@ suppress_detail/T3 生成/diffusion 回写必须 pin `base_commit` + **依赖闭
 - 强制：`IdempotencyKey` 三字段结构体。
 - 测试：`c06_idempotency_key_binding`（类型层，绿）；`kernel::c06_idempotent_retry_semantics`（待实现）
 
-### C-13 稳定性（stay） `[R]`
+### C-13 稳定性（stay） `[G][R]`
 已求解坐标自动生成弱 stay；anchor 提升 strong；编辑最小变更，未触碰元素位移 = 0；`solver_facts.moved_by_solver` 列出被动移动。
-- 测试：`solver::proptest_stability`（A0）；`kernel::c13_edit_does_not_rearrange`
+- 测试：`solver::c13_edit_does_not_rearrange` / `c13_weak_stay_holds_free_dof` / `c13_stability_proptest`（绿）；`kernel::c13_edit_does_not_rearrange`（待实现）
 
-### C-14 错误契约 `[R]`
+### C-14 错误契约 `[G][R]`
 失败原子拒绝 + `conflicts + explanation + repair_options`；引用环提交时检测拒绝；不自动降级 required。
-- 测试：`kernel::c14_rejection_has_repair_options`
+- 测试：`solver::c14_conflict_atomic_rejection` / `c14_cycle_rejected`（绿）；`kernel::c14_rejection_has_repair_options`（待实现）
 
 ### C-16 手势合并（A1b） `[ ]`
 UI 拖拽一次手势 = 一个 commit；拖拽期间 WS 预览非权威。
@@ -110,7 +110,7 @@ UI 拖拽一次手势 = 一个 commit；拖拽期间 WS 预览非权威。
 - `pinned_versions` 含 `font_metrics` 与 `font_files` 哈希；求解器 epsilon/主元序规则版本化（`solver_rules_v1`）。
 - 重放三分：computed 重算；measured 重算或按内容哈希取回；**judged/diffusion 工件只取回存档，永不重推导**。
 - scene_hash 只覆盖内容投影（不含 head/branch/索引元数据/存储引用），避免循环。
-- 测试：`c10_canonical_determinism`、`c10_replay_policy_judged_fetch`（类型层，绿）；跨平台 replay gate（CI，A0）。
+- 测试：`c10_canonical_determinism`、`c10_replay_policy_judged_fetch`（类型层，绿）；`solver::c10_deterministic_replay`（绿）；跨平台 replay gate（CI，A0）。
 
 ---
 
@@ -136,7 +136,7 @@ types  ✗→ 任何内部 crate
 
 ## 测试索引
 
-| 编号 | 类型层测试（绿） | 行为测试（待实现） | 里程碑 |
+| 编号 | 类型/求解器层测试（绿） | 行为测试（待实现） | 里程碑 |
 |---|---|---|---|
 | C-01 | c01_no_measured_in_content_schemas | — | v0.6.1 |
 | C-02 | c02_source_tag_roundtrip | — | v0.6.1 |
@@ -147,11 +147,11 @@ types  ✗→ 任何内部 crate
 | C-07 | — | c07_evidence_write_does_not_move_head | A2 |
 | C-08 | c08_approval_state_machine | c08_gate_lifecycle | A0 stub/A2 |
 | C-09 | 架构约束 | — | 持续 |
-| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch | 跨平台 replay gate | A0 |
+| C-10 | c10_canonical_determinism / c10_replay_policy_judged_fetch / solver::c10_deterministic_replay | 跨平台 replay gate | A0 |
 | C-11 | — | c11_chart_detached_survives_regen | A1a |
 | C-12 | — | c12_declared_only_cannot_freeze | A0 |
-| C-13 | — | c13_edit_does_not_rearrange | A0 |
-| C-14 | — | c14_rejection_has_repair_options | A0 |
+| C-13 | solver::c13_edit_does_not_rearrange / c13_weak_stay_holds_free_dof / c13_stability_proptest | c13_edit_does_not_rearrange | A0 |
+| C-14 | solver::c14_conflict_atomic_rejection / c14_cycle_rejected | c14_rejection_has_repair_options | A0 |
 | C-15 | — | c15_import_sanitize / c15_svg_export_sanitize | A0/A2 |
 | C-16 | — | c16_gesture_coalescing | A1b |
 | C-17 | dep-check | c17_cache_not_authority | A0 |
