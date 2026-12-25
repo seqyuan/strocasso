@@ -58,6 +58,7 @@ pub fn router(state: RestState) -> Router {
         .route("/gestures/end", post(gesture_end))
         .route("/gestures/cancel", post(gesture_cancel))
         .route("/render", post(render_job))
+        .route("/mutations", post(mutation_job))
         .route("/jobs/{id}", get(job_status))
         .route("/events", get(ws_events))
         .with_state(state)
@@ -245,6 +246,42 @@ async fn render_job(State(s): State<RestState>, Json(b): Json<RenderBody>) -> im
                 .render_png(&scene, &values, mode)
                 .map_err(|e| e.to_string())?;
             Ok(json!({"png_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+        })
+        .await;
+    Json(json!({"job_id": id}))
+}
+
+#[derive(Deserialize)]
+struct MutationBody {
+    actor: String,
+    #[serde(default)]
+    intent: String,
+    base_commit: String,
+    closure: Vec<String>,
+    ops: Vec<Value>,
+}
+
+/// C-05：变更型 job（三分支验证）。
+async fn mutation_job(
+    State(s): State<RestState>,
+    Json(b): Json<MutationBody>,
+) -> impl IntoResponse {
+    let ops: Result<Vec<Op>, _> = serde_json::from_value(Value::Array(b.ops));
+    let ops = match ops {
+        Ok(o) => o,
+        Err(e) => return Json(json!({"error": e.to_string()})),
+    };
+    let pinned = strocasso_kernel::MutationSpec {
+        actor: b.actor,
+        intent: b.intent,
+        base_commit: strocasso_types::CommitId::from(b.base_commit),
+        closure: b.closure.into_iter().map(ElementId::from).collect(),
+        ops: vec![],
+    };
+    let id = s
+        .jobs
+        .spawn_mutation(s.kernel.clone(), JobKind::Suppress, pinned, async move {
+            Ok((ops, json!({"artifact": null})))
         })
         .await;
     Json(json!({"job_id": id}))

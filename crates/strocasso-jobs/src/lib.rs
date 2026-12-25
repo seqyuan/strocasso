@@ -1,14 +1,18 @@
 //! # strocasso-jobs
 //!
-//! 长任务句柄 + 事件总线（v0.6 §5.6）。A1b：查询/产物型 job（render/export）。
-//! 变更型 job 三分支验证（C-05）在 A2 经 `MutationValidator` 接入。
-//! 幂等键去重；状态事件广播；结果内联存储（A2 换对象存储引用）。
+//! 长任务句柄 + 事件总线（v0.6 §5.6）。
+//! A1b：查询/产物型 job（render/export），幂等 spawn。
+//! A2：变更型 job（C-05）——worker 异步产出 ops，完成时经 kernel 三分支验证；
+//! 产物无论提交与否均存档于 job 结果。
 
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
-use strocasso_types::{Event, EventSink, Job, JobId, JobKind, JobStatus, Provenance};
+use strocasso_kernel::{Kernel, MutationSpec, Op};
+use strocasso_types::{
+    Event, EventSink, Job, JobId, JobKind, JobStatus, MutationBlock, Provenance,
+};
 use tokio::sync::{broadcast, Mutex};
 
 #[derive(Clone)]
@@ -64,15 +68,16 @@ impl JobManager {
         }
     }
 
-    /// 幂等 spawn：同键返回既有 job。fut 产出 JSON 结果或错误字符串。
-    pub async fn spawn<F>(&self, kind: JobKind, idem_key: Option<String>, fut: F) -> JobId
-    where
-        F: Future<Output = Result<Value, String>> + Send + 'static,
-    {
+    async fn register(
+        &self,
+        kind: JobKind,
+        idem_key: Option<String>,
+        mutation: Option<MutationBlock>,
+    ) -> (JobId, bool) {
         let mut g = self.inner.lock().await;
         if let Some(k) = &idem_key {
             if let Some(id) = g.idem.get(k) {
-                return id.clone();
+                return (id.clone(), false);
             }
         }
         g.counter += 1;
@@ -85,30 +90,36 @@ impl JobManager {
             input_hash: None,
             result_ref: None,
             error: None,
-            mutation: None,
+            mutation,
             provenance: Provenance::default(),
         };
         g.jobs.insert(id.clone(), Record { job, result: None });
         if let Some(k) = idem_key {
             g.idem.insert(k, id.clone());
         }
+        (id, true)
+    }
+
+    async fn run<F>(&self, id: JobId, fut: F)
+    where
+        F: Future<Output = Result<Value, String>> + Send + 'static,
+    {
         let inner = self.inner.clone();
         let events = self.events.clone();
-        let jid = id.clone();
         tokio::spawn(async move {
             {
                 let mut g = inner.lock().await;
-                if let Some(r) = g.jobs.get_mut(&jid) {
+                if let Some(r) = g.jobs.get_mut(&id) {
                     r.job.status = JobStatus::Running;
                 }
             }
             events.emit(Event::JobStatus {
-                job_id: jid.clone(),
+                job_id: id.clone(),
                 status: JobStatus::Running,
             });
             let outcome = fut.await;
             let mut g = inner.lock().await;
-            if let Some(r) = g.jobs.get_mut(&jid) {
+            if let Some(r) = g.jobs.get_mut(&id) {
                 match outcome {
                     Ok(v) => {
                         r.job.status = JobStatus::Succeeded;
@@ -121,11 +132,78 @@ impl JobManager {
                     }
                 }
                 events.emit(Event::JobStatus {
-                    job_id: jid,
+                    job_id: id,
                     status: r.job.status,
                 });
             }
         });
+    }
+
+    /// 幂等 spawn：同键返回既有 job。
+    pub async fn spawn<F>(&self, kind: JobKind, idem_key: Option<String>, fut: F) -> JobId
+    where
+        F: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        let (id, new) = self.register(kind, idem_key, None).await;
+        if new {
+            self.run(id.clone(), fut).await;
+        }
+        id
+    }
+
+    /// C-05：变更型 job。pinned 在 spawn 时固定 base+闭包；worker 异步产出 (ops, artifact)；
+    /// 完成时 kernel 三分支验证；mutation 块回写 validation/result_commit。
+    pub async fn spawn_mutation<F>(
+        &self,
+        kernel: Arc<Mutex<Kernel>>,
+        kind: JobKind,
+        pinned: MutationSpec,
+        worker: F,
+    ) -> JobId
+    where
+        F: Future<Output = Result<(Vec<Op>, Value), String>> + Send + 'static,
+    {
+        let block = MutationBlock {
+            base_commit: pinned.base_commit.clone(),
+            target_regions: vec![],
+            dependency_closure: pinned.closure.iter().map(|e| e.to_string()).collect(),
+            validation: None,
+            result_commit: None,
+        };
+        let (id, _) = self.register(kind, None, Some(block)).await;
+        let inner = self.inner.clone();
+        let jid = id.clone();
+        let fut = async move {
+            let (ops, artifact) = worker.await?;
+            let mut spec = pinned;
+            spec.ops = ops;
+            let outcome = {
+                let mut k = kernel.lock().await;
+                k.apply_mutation(spec)
+            };
+            let validation = outcome.validation();
+            let result_commit = outcome.tx().and_then(|t| t.result_commit.clone());
+            {
+                let mut g = inner.lock().await;
+                if let Some(r) = g.jobs.get_mut(&jid) {
+                    if let Some(m) = r.job.mutation.as_mut() {
+                        m.validation = Some(validation);
+                        m.result_commit = result_commit.clone();
+                    }
+                }
+            }
+            let mut result = serde_json::json!({"validation": validation, "artifact": artifact});
+            match &outcome {
+                strocasso_kernel::MutationOutcome::StaleRejected { reason } => {
+                    result["reason"] = serde_json::json!(reason);
+                }
+                _ => {
+                    result["tx"] = serde_json::to_value(outcome.tx().unwrap()).unwrap();
+                }
+            }
+            Ok(result)
+        };
+        self.run(id.clone(), fut).await;
         id
     }
 
@@ -178,7 +256,6 @@ mod tests {
             })
             .await;
         assert_eq!(a, b, "同幂等键返回同 job");
-        // 等待完成事件
         let mut done = false;
         for _ in 0..10 {
             if let Ok(Event::JobStatus {

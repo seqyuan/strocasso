@@ -666,10 +666,74 @@ fn a1a_composite_chart_layout() {
 
 // ---- 后续里程碑（保持 ignored，ADR-0004）----
 
+/// C-05：变更型 job 三分支 + 依赖闭包 + reapply 重验（A2 转绿）。
 #[test]
-#[ignore = "A2: C-05 变更型 job 三分支未实现"]
 fn c05_mutation_job_three_branches() {
-    todo!()
+    use strocasso_kernel::{MutationOutcome, MutationSpec};
+    let mut k = kernel();
+    k.apply_ops("llm_actor", "t", vec![
+        op(json!({"op": "add_element", "id": "el_a", "role": "a", "at": {"x": 10, "y": 10}, "size": {"w": 100, "h": 50}})),
+        op(json!({"op": "add_element", "id": "el_b", "role": "b", "at": {"x": 300, "y": 100}, "size": {"w": 80, "h": 40}})),
+    ], None, None).unwrap();
+    let base = k.head();
+    let spec = |ops: Vec<Op>, base: strocasso_types::CommitId, closure: Vec<&str>| MutationSpec {
+        actor: "worker".into(),
+        intent: "mutation".into(),
+        base_commit: base,
+        closure: closure.iter().map(|c| ElementId::from(*c)).collect(),
+        ops,
+    };
+    let move_b = || vec![op(json!({"op": "move", "id": "el_b", "dx": 20, "dy": 0}))];
+
+    // (a) base == head → committed
+    let out = k.apply_mutation(spec(move_b(), base.clone(), vec!["el_b"]));
+    assert!(matches!(out, MutationOutcome::Committed(_)));
+    assert_eq!(out.validation(), MutationValidation::Committed);
+
+    // (b) 闭包外并发编辑 → reapply_on_new_head
+    let base2 = k.head();
+    k.apply_ops(
+        "user",
+        "旁路编辑",
+        vec![op(json!({"op": "move", "id": "el_a", "dx": 5, "dy": 0}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let out = k.apply_mutation(spec(move_b(), base2, vec!["el_b"]));
+    assert!(matches!(out, MutationOutcome::Reapplied(_)), "got {out:?}");
+    assert_eq!(out.validation(), MutationValidation::ReappliedOnNewHead);
+
+    // (c) 闭包内并发编辑 → stale_rejected，head 不被 mutation 移动
+    let base3 = k.head();
+    k.apply_ops(
+        "user",
+        "闭包内编辑",
+        vec![op(json!({"op": "move", "id": "el_b", "dx": 7, "dy": 0}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let head_before = k.head();
+    let out = k.apply_mutation(spec(move_b(), base3, vec!["el_b"]));
+    assert!(matches!(out, MutationOutcome::StaleRejected { .. }));
+    assert_eq!(k.head(), head_before);
+
+    // (d) reapply 重验引入新冲突 → stale_rejected（不静默提交）
+    let base4 = k.head();
+    k.apply_ops("user", "冲突源", vec![
+        op(json!({"op": "set_constraint", "id": "c_0004", "subject": "el_b", "type": "absolute", "params": {"x": 500}, "priority": "required"})),
+    ], None, None).unwrap();
+    let out = k.apply_mutation(spec(
+        vec![op(json!({"op": "set_constraint", "subject": "el_b", "type": "absolute", "params": {"x": 600}, "priority": "required"}))],
+        base4, vec!["el_a"],
+    ));
+    match out {
+        MutationOutcome::StaleRejected { reason } => {
+            assert!(reason.contains("revalidation"), "{reason}")
+        }
+        other => panic!("expected stale revalidation, got {other:?}"),
+    }
 }
 
 /// C-16：手势合并——N 次预览零 commit，end 单个 commit（A1b 转绿）。
@@ -741,10 +805,36 @@ fn c16_gesture_coalescing() {
     k.cancel_gesture(&g2);
     assert_eq!(k.head(), h);
 }
+/// C-18：diffusion 回写只提交内容层（A2 转绿）。
 #[test]
-#[ignore = "A2: C-18 diffusion 回写内容层未实现"]
 fn c18_diffusion_writeback_content_only() {
-    todo!()
+    let mut k = kernel();
+    k.apply_ops("llm_actor", "t", vec![
+        op(json!({"op": "add_element", "id": "el_bg", "role": "background", "at": {"x": 0, "y": 0}, "size": {"w": 400, "h": 300}})),
+    ], None, None).unwrap();
+    let out = k
+        .diffusion_writeback(
+            &StubDiffusion,
+            &ElementId::from("el_bg"),
+            "paper texture",
+            42,
+        )
+        .unwrap();
+    assert!(matches!(
+        out,
+        strocasso_kernel::MutationOutcome::Committed(_)
+    ));
+    let raster = &k.scene().elements[&ElementId::from("el_bg_raster")];
+    assert_eq!(raster.kind, ElementType::RasterLayer);
+    assert_eq!(raster.payload["source"], "diffusion");
+    assert_eq!(raster.payload["artifact_ref"], "stub://diffusion/42");
+    assert_eq!(raster.payload["seed"], 42);
+    assert!(
+        raster.payload.get("measured").is_none(),
+        "C-18：measured 不入内容"
+    );
+    assert!(raster.payload.get("confidence").is_none());
+    assert_eq!(raster.parent, Some(ElementId::from("el_bg")));
 }
 
 // ---- fixtures ----

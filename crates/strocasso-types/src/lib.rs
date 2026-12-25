@@ -14,6 +14,7 @@ mod backend;
 mod canonical;
 mod content;
 mod description;
+mod diffusion;
 mod events;
 mod evidence;
 mod gate;
@@ -30,6 +31,7 @@ pub use canonical::{
 };
 pub use content::*;
 pub use description::*;
+pub use diffusion::*;
 pub use evidence::*;
 pub use gate::*;
 pub use ids::*;

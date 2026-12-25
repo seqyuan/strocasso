@@ -1787,6 +1787,7 @@ dependencies = [
 name = "strocasso-evidence"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "strocasso-types",
  "thiserror",
@@ -1815,6 +1816,10 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "strocasso-evidence",
+ "strocasso-fonts",
+ "strocasso-gate",
+ "strocasso-kernel",
  "strocasso-types",
  "tokio",
 ]

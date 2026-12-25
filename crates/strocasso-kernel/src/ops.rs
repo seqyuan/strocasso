@@ -31,6 +31,8 @@ pub enum Op {
         fit_content: Option<bool>,
         #[serde(default)]
         style: Option<Value>,
+        #[serde(default)]
+        payload: Option<Value>,
     },
     RemoveElement {
         id: String,
@@ -207,6 +209,7 @@ pub fn execute(
                 text,
                 fit_content,
                 style,
+                payload,
             } => {
                 let eid = id.clone().unwrap_or_else(|| next_id(scene, "el_"));
                 if scene.elements.contains_key(&ElementId::from(eid.clone())) {
@@ -221,9 +224,10 @@ pub fn execute(
                         style_resolved.insert(k.clone(), v.clone());
                     }
                 }
-                let payload = match text {
-                    Some(t) => json!({"text": t}),
-                    None => Value::Null,
+                let payload = match (payload, text) {
+                    (Some(p), _) => p.clone(),
+                    (None, Some(t)) => json!({"text": t}),
+                    (None, None) => Value::Null,
                 };
                 let font_size = style_resolved
                     .get("font_size")

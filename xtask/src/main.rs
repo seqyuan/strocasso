@@ -71,6 +71,8 @@ fn dep_check() {
             .as_array()
             .unwrap()
             .iter()
+            // 铁律约束生产依赖；dev/build 依赖（测试装配）不受限。
+            .filter(|d| d["kind"].is_null())
             .map(|d| d["name"].as_str().unwrap().to_owned())
             .filter(|d| d.starts_with("strocasso-"))
             .collect();

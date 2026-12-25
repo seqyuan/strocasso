@@ -31,9 +31,9 @@ Stroke/Element 内容类型**不得含** `measured`/`confidence` 字段。测量
 freeze/accept 的感知依据必须是 `measured/judged` 报告或显式 override（入 provenance，可审计）。探索阶段 declared-only 合法。
 - 测试：`kernel::c12_declared_only_cannot_freeze`（绿）
 
-### C-18 diffusion 回写只提交内容层 `[R]`
+### C-18 diffusion 回写只提交内容层 `[G]`
 diffusion 回写提交：`source="diffusion"`、`artifact_ref`、`provenance`、`affected_regions`。`measured/confidence` 入证据库，不入内容。
-- 测试：`kernel::c18_diffusion_writeback_content_only`
+- 测试：`kernel::c18_diffusion_writeback_content_only`（绿；StubDiffusion，真实 GPU worker 在 Track B sidecar）
 
 ---
 
@@ -53,13 +53,13 @@ commit DAG 是内容权威；渲染缓存不是权威；证据库不是内容；
 
 ## C. 事务与并发
 
-### C-05 变更型 job 三分支 + 依赖闭包 `[R]`
+### C-05 变更型 job 三分支 + 依赖闭包 `[G]`
 suppress_detail/T3 生成/diffusion 回写必须 pin `base_commit` + **依赖闭包/影响区域**（不只目标区域）。完成时：
 (a) base 仍是 head → `committed`；
 (b) base 过期但闭包内容未变 → `reapply_on_new_head`（**不叫 rebase**），reapply 后**必须重新验证约束与 solver_facts**，引入新冲突则转 (c)；
 (c) 闭包已变或重验冲突 → `stale_rejected`，产物入证据库，返回冲突 + 重跑选项。**不得静默提交。**
 - 强制：`MutationValidation` 枚举（serde: committed / reapply_on_new_head / stale_rejected）；提交路径只接受前两者。
-- 测试：`kernel::c05_mutation_job_three_branches`
+- 测试：`kernel::c05_mutation_job_three_branches`（绿）；`jobs::mutation_smoke`（stale 产物存档，绿）；REST `/mutations` 端点
 
 ### C-06 幂等键语义 `[T][G]`
 幂等键绑定 `(actor, scene, ops_hash)` 三元组，构造即绑定。
@@ -143,7 +143,7 @@ types  ✗→ 任何内部 crate
 | C-02 | c02_source_tag_roundtrip | — | v0.6.1 |
 | C-03 | kernel::c03_describe_degrades_without_render | — | A0 ✅ |
 | C-04 | c04_stroke_fingerprint_tracks_content / kernel::c04_freeze_validates_content_key | — | A0 ✅ |
-| C-05 | — | c05_mutation_job_three_branches | A2 |
+| C-05 | kernel::c05_mutation_job_three_branches / jobs::mutation_smoke | — | A2 ✅ |
 | C-06 | c06_idempotency_key_binding / kernel::c06_idempotent_retry_semantics | — | A0 ✅ |
 | C-07 | kernel::c07_evidence_write_does_not_move_head | — | A0 ✅ |
 | C-08 | c08_approval_state_machine / gate::c08_lifecycle / kernel::c08_gate_lifecycle | — | A0 ✅ |
@@ -156,4 +156,4 @@ types  ✗→ 任何内部 crate
 | C-15 | kernel::c15_import_sanitize | c15_svg_export_sanitize | A0 ✅/A2 |
 | C-16 | kernel::c16_gesture_coalescing / rest::rest_smoke | — | A1b ✅ |
 | C-17 | dep-check / kernel::c17_cache_not_authority | — | A0 ✅ |
-| C-18 | — | c18_diffusion_writeback_content_only | A2 |
+| C-18 | kernel::c18_diffusion_writeback_content_only | — | A2 ✅ |

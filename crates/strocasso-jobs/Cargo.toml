@@ -9,9 +9,15 @@ rust-version.workspace = true
 
 [dependencies]
 strocasso-types = { path = "../strocasso-types" }
+strocasso-kernel = { path = "../strocasso-kernel" }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+
+[dev-dependencies]
+strocasso-evidence = { path = "../strocasso-evidence" }
+strocasso-fonts = { path = "../strocasso-fonts" }
+strocasso-gate = { path = "../strocasso-gate" }
 
 [lints]
 workspace = true

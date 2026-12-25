@@ -11,10 +11,12 @@ pub mod dag;
 pub mod describe;
 pub mod error;
 pub mod index;
+pub mod mutation;
 pub mod ops;
 
 pub use describe::RenderBackend;
 pub use error::KernelError;
+pub use mutation::{MutationOutcome, MutationSpec};
 pub use ops::Op;
 
 use dag::{diff_scenes, CommitStore};
@@ -139,6 +141,11 @@ impl Kernel {
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    /// DAG 快照访问（变更型 job 闭包校验用）。
+    pub fn store_snapshot(&self, id: &CommitId) -> Option<&(Scene, BTreeSet<ElementId>)> {
+        self.store.snapshot(id)
     }
 
     pub fn head(&self) -> CommitId {

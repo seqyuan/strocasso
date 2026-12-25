@@ -4,6 +4,8 @@
 //! **`put` 签名不返回 CommitId**——测量移动 head 在类型层不可表达。
 //! Track A 用 `NoopEvidence` 空壳；B0 起用内容寻址实装。
 
+pub mod fs;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;

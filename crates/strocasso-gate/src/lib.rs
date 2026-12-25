@@ -16,6 +16,38 @@ pub const GATED_OPS: &[&str] = &[
     "freeze_ambiguity_override",
 ];
 
+/// 高风险 op 默认人工审批；预授权须显式 allow_high_risk（v0.6.1 C-08）。
+pub const HIGH_RISK_OPS: &[&str] = GATED_OPS;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PreauthRule {
+    /// actor 前缀匹配，"*" 通配。
+    pub actor_pattern: String,
+    pub op: String,
+    #[serde(default)]
+    pub allow_high_risk: bool,
+    pub quota: u32,
+    pub ttl_secs: u64,
+}
+
+/// 策略版本化、显式开关、可审计。agent 不得修改（无 MCP/REST setter；仅装配时加载）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GatePolicy {
+    pub version: String,
+    pub enabled: bool,
+    pub rules: Vec<PreauthRule>,
+}
+
+impl Default for GatePolicy {
+    fn default() -> Self {
+        Self {
+            version: "policy_v0".into(),
+            enabled: false,
+            rules: vec![],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum GateOutcome {
     Allowed,
@@ -56,6 +88,8 @@ struct Inner {
     counter: u64,
     /// 审计日志：含拒绝（C-08）。
     pub audit: Vec<Value>,
+    policy: GatePolicy,
+    preauth_used: BTreeMap<usize, u32>,
 }
 
 impl LocalGateStub {
@@ -63,6 +97,16 @@ impl LocalGateStub {
         Self {
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// 装配时加载策略（测试/CLI）；不暴露给 agent 接口。
+    pub fn with_policy(self, policy: GatePolicy) -> Self {
+        self.inner.lock().unwrap().policy = policy;
+        self
+    }
+
+    pub fn policy(&self) -> GatePolicy {
+        self.inner.lock().unwrap().policy.clone()
     }
 
     pub fn audit_log(&self) -> Vec<Value> {
@@ -118,6 +162,48 @@ impl Gate for LocalGateStub {
             return GateOutcome::Denied {
                 reason: "invalid/reused/mismatched token".into(),
             };
+        }
+        // 策略预授权（版本化、配额、高风险显式开关）。
+        if g.policy.enabled {
+            let ver = g.policy.version.clone();
+            let matched = g
+                .policy
+                .rules
+                .iter()
+                .enumerate()
+                .find(|(_, r)| {
+                    r.op == op
+                        && (r.actor_pattern == "*" || actor.starts_with(&r.actor_pattern))
+                        && (!HIGH_RISK_OPS.contains(&op) || r.allow_high_risk)
+                })
+                .map(|(idx, r)| (idx, r.clone()));
+            if let Some((idx, rule)) = matched {
+                let used = g.preauth_used.entry(idx).or_insert(0);
+                if *used < rule.quota {
+                    *used += 1;
+                    g.counter += 1;
+                    let token = format!("tk_{:06}", g.counter);
+                    g.tokens.insert(
+                        token.clone(),
+                        GateTokenClaims {
+                            nonce: token.clone(),
+                            actor: actor.to_owned(),
+                            op: op.to_owned(),
+                            target: target.clone(),
+                            scene: strocasso_types::SceneId::from("current"),
+                            commit_range: None,
+                            ttl_secs: rule.ttl_secs,
+                            policy_version: Some(ver.clone()),
+                        },
+                    );
+                    g.used.insert(token);
+                    g.audit.push(serde_json::json!({
+                        "event": "preauth_issued", "actor": actor, "op": op,
+                        "policy_version": ver, "rule": idx
+                    }));
+                    return GateOutcome::Allowed;
+                }
+            }
         }
         g.counter += 1;
         let rid = RequestId::from(format!("req_{:04}", g.counter));
@@ -249,5 +335,57 @@ mod tests {
             gate.authorize("llm_actor", "add_element", &target, None),
             GateOutcome::Allowed
         ));
+    }
+
+    #[test]
+    fn c08_policy_preauth_versioned_quota_high_risk() {
+        let policy = GatePolicy {
+            version: "policy_v1".into(),
+            enabled: true,
+            rules: vec![
+                PreauthRule {
+                    actor_pattern: "ci_".into(),
+                    op: "export".into(),
+                    allow_high_risk: false,
+                    quota: 2,
+                    ttl_secs: 60,
+                },
+                PreauthRule {
+                    actor_pattern: "ci_".into(),
+                    op: "hard_delete".into(),
+                    allow_high_risk: true,
+                    quota: 1,
+                    ttl_secs: 60,
+                },
+            ],
+        };
+        let gate = LocalGateStub::new().with_policy(policy);
+        let t = json!({"format": "scene_json"});
+        // 高风险默认人工：export 规则未显式 allow_high_risk → 仍 Required
+        assert!(matches!(
+            gate.authorize("ci_bot", "export", &t, None),
+            GateOutcome::Required { .. }
+        ));
+        // 显式 allow_high_risk → 预授权 Allowed
+        assert!(matches!(
+            gate.authorize("ci_bot", "hard_delete", &json!({"id": "x"}), None),
+            GateOutcome::Allowed
+        ));
+        // 配额耗尽 → Required
+        assert!(matches!(
+            gate.authorize("ci_bot", "hard_delete", &json!({"id": "x"}), None),
+            GateOutcome::Required { .. }
+        ));
+        // 策略关闭（默认）→ Required
+        let gate2 = LocalGateStub::new();
+        assert!(matches!(
+            gate2.authorize("ci_bot", "hard_delete", &json!({"id": "x"}), None),
+            GateOutcome::Required { .. }
+        ));
+        // 审计带策略版本
+        assert!(gate
+            .audit_log()
+            .iter()
+            .any(|v| v["event"] == "preauth_issued" && v["policy_version"] == "policy_v1"));
     }
 }
