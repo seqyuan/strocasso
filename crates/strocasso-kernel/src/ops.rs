@@ -392,13 +392,30 @@ pub fn execute(
                 if !scene.elements.contains_key(&ElementId::from(id.clone())) {
                     return Err(KernelError::UnknownElement(id.clone()));
                 }
-                let cid = format!("c_size_{id}");
+                // 替换已有 size 约束（而非叠加第二个 required size）。
+                let existing = scene
+                    .constraints
+                    .iter()
+                    .find(|(_, c)| c.subject == *id && c.kind == "size")
+                    .map(|(k, _)| k.clone());
+                let cid = existing
+                    .map(|c| c.0)
+                    .unwrap_or_else(|| format!("c_size_{id}"));
                 let mut p = json!({});
                 if let Some(w) = w {
                     p["w"] = w.clone();
                 }
                 if let Some(h) = h {
                     p["h"] = h.clone();
+                }
+                if let Some(old) = scene.constraints.get(&ConstraintId::from(cid.clone())) {
+                    if let Value::Object(m) = &old.params {
+                        for (k, v) in m {
+                            if p.get(k).is_none() {
+                                p[k] = v.clone();
+                            }
+                        }
+                    }
                 }
                 insert_constraint(
                     scene,

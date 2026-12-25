@@ -453,6 +453,37 @@ fn branch_and_rollback_smoke() {
     .unwrap();
 }
 
+/// resize 替换已有 size 约束，不叠加第二个 required size。
+#[test]
+fn resize_replaces_size_constraint() {
+    let mut k = kernel();
+    k.apply_ops("llm_actor", "t", vec![op(json!({"op": "add_element", "id": "el_a", "role": "box", "size": {"w": 100, "h": 50}, "at": {"x": 10, "y": 10}}))], None, None).unwrap();
+    k.apply_ops(
+        "llm_actor",
+        "t",
+        vec![op(json!({"op": "resize", "id": "el_a", "w": 200}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let sizes: Vec<_> = k
+        .scene()
+        .constraints
+        .values()
+        .filter(|c| c.subject == "el_a" && c.kind == "size")
+        .collect();
+    assert_eq!(sizes.len(), 1, "resize 必须替换而非叠加");
+    let d = k.describe(Lod::Full, false);
+    let b = d
+        .elements
+        .iter()
+        .find(|e| e.id.0 == "el_a")
+        .unwrap()
+        .bbox_px;
+    assert_eq!(b[2], 200.0);
+    assert_eq!(b[3], 50.0, "未指定分量保留");
+}
+
 // ---- 后续里程碑（保持 ignored，ADR-0004）----
 
 #[test]
