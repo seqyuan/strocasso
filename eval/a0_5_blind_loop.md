@@ -79,4 +79,6 @@
 - harness：`eval/harness/`（Python + uv，驱动 `strocasso` CLI/MCP；语言边界=契约边界）。
 - LLM 端点：OpenAI 兼容，env `STROCASSO_LLM_BASE_URL/KEY/MODEL`（open_questions #5，**运行前需配置**）。
 - 确定性：fixture + 种子 + pinned 版本；每条件每 fixture 跑 k=3 次取多数。
-- 当前状态：**协议就绪，harness 与运行待 LLM 端点配置**。A0 内核已验证（smoke + mcp_smoke 绿）。
+- 当前状态：**运行中**。scripted 基线 30/30（harness 验证）；T1/T2/B-SVG/T3 链 k=1 运行中。
+- 端点：pi 配置 alibailian（OpenAI 兼容），actor=qwen4-max；`enable_thinking:false`（思考模型否则探针 max_tokens 被推理耗尽）；视觉已验证可用（T3 可跑）。
+- harness 修复记录：探针解析鲁棒化（对象数组→布尔）；E5/E6 fixture 去除自身 required 冲突；scripted 同批 op 去重；kernel resize 语义修复（替换而非叠加 size 约束，回归测试绿）。

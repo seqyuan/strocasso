@@ -1,0 +1,50 @@
+[B-SVG] E1_00 k0: PASS rounds=1 tokens=374
+[B-SVG] E1_01 k0: PASS rounds=1 tokens=374
+[B-SVG] E1_02 k0: PASS rounds=1 tokens=374
+[B-SVG] E1_03 k0: PASS rounds=1 tokens=374
+[B-SVG] E1_04 k0: PASS rounds=1 tokens=374
+[B-SVG] E2_00 k0: PASS rounds=1 tokens=361
+[B-SVG] E2_01 k0: PASS rounds=1 tokens=361
+[B-SVG] E2_02 k0: PASS rounds=1 tokens=361
+[B-SVG] E2_03 k0: PASS rounds=1 tokens=361
+[B-SVG] E2_04 k0: PASS rounds=1 tokens=361
+[B-SVG] E3_00 k0: PASS rounds=1 tokens=373
+[B-SVG] E3_01 k0: PASS rounds=1 tokens=373
+[B-SVG] E3_02 k0: PASS rounds=1 tokens=373
+[B-SVG] E3_03 k0: PASS rounds=1 tokens=373
+[B-SVG] E3_04 k0: PASS rounds=1 tokens=373
+[B-SVG] E4_00 k0: PASS rounds=1 tokens=369
+[B-SVG] E4_01 k0: PASS rounds=1 tokens=369
+[B-SVG] E4_02 k0: PASS rounds=1 tokens=369
+[B-SVG] E4_03 k0: PASS rounds=1 tokens=369
+[B-SVG] E4_04 k0: PASS rounds=1 tokens=369
+[B-SVG] E5_00 k0: FAIL rounds=1 tokens=360
+[B-SVG] E5_01 k0: FAIL rounds=1 tokens=344
+[B-SVG] E5_02 k0: FAIL rounds=1 tokens=360
+[B-SVG] E5_03 k0: FAIL rounds=1 tokens=375
+[B-SVG] E5_04 k0: FAIL rounds=1 tokens=375
+[B-SVG] E6_00 k0: FAIL rounds=1 tokens=374
+[B-SVG] E6_01 k0: FAIL rounds=1 tokens=373
+[B-SVG] E6_02 k0: FAIL rounds=1 tokens=358
+[B-SVG] E6_03 k0: FAIL rounds=1 tokens=374
+[B-SVG] E6_04 k0: FAIL rounds=1 tokens=374
+# A0.5 运行报告 B-SVG (20261225_213728)
+- 运行数: 30；修复成功率: 20/30 = 66.7%
+- 误判率: 0/30
+- 平均轮数: 1.0；总 tokens: 11052
+- 新错误引入: 0
+- 探针: N/A
+
+- 耗时: 68s
+
+| 类 | 成功率 |
+|---|---|
+| E1 | 5/5 |
+| E2 | 5/5 |
+| E3 | 5/5 |
+| E4 | 5/5 |
+| E5 | 0/5 |
+| E6 | 0/5 |
+
+runs: /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/../results/runs_B-SVG_20261225_213728.jsonl
+report: /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/../results/report_B-SVG_20261225_213728.md

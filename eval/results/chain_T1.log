@@ -1,2 +1,50 @@
 [T1] E1_00 k0: PASS rounds=7 tokens=19814
 [T1] E1_01 k0: PASS rounds=7 tokens=19993
+[T1] E1_02 k0: PASS rounds=7 tokens=19098
+[T1] E1_03 k0: PASS rounds=7 tokens=19956
+[T1] E1_04 k0: PASS rounds=7 tokens=19176
+[T1] E2_00 k0: PASS rounds=4 tokens=7729
+[T1] E2_01 k0: PASS rounds=8 tokens=26567
+[T1] E2_02 k0: PASS rounds=8 tokens=23352
+[T1] E2_03 k0: PASS rounds=8 tokens=23989
+[T1] E2_04 k0: PASS rounds=6 tokens=15652
+[T1] E3_00 k0: PASS rounds=6 tokens=15374
+[T1] E3_01 k0: PASS rounds=7 tokens=19733
+[T1] E3_02 k0: PASS rounds=4 tokens=7558
+[T1] E3_03 k0: PASS rounds=4 tokens=7504
+[T1] E3_04 k0: PASS rounds=4 tokens=7851
+[T1] E4_00 k0: FAIL rounds=8 tokens=23382
+[T1] E4_01 k0: PASS rounds=2 tokens=2802
+[T1] E4_02 k0: PASS rounds=8 tokens=23172
+[T1] E4_03 k0: PASS rounds=3 tokens=4813
+[T1] E4_04 k0: PASS rounds=8 tokens=24028
+[T1] E5_00 k0: PASS rounds=6 tokens=14205
+[T1] E5_01 k0: PASS rounds=6 tokens=14536
+[T1] E5_02 k0: PASS rounds=7 tokens=17177
+[T1] E5_03 k0: PASS rounds=6 tokens=13495
+[T1] E5_04 k0: PASS rounds=6 tokens=15450
+[T1] E6_00 k0: PASS rounds=5 tokens=10574
+[T1] E6_01 k0: PASS rounds=5 tokens=10427
+[T1] E6_02 k0: PASS rounds=4 tokens=7488
+[T1] E6_03 k0: PASS rounds=6 tokens=15250
+[T1] E6_04 k0: PASS rounds=3 tokens=5112
+# A0.5 运行报告 T1 (20261225_212737)
+- 运行数: 30；修复成功率: 29/30 = 96.7%
+- 误判率: 0/30
+- 平均轮数: 5.9；总 tokens: 455257
+- 新错误引入: 1
+- 探针先验正确率: 72.1%
+- 探针后验正确率: 93.2%
+- 耗时: 618s
+
+| 类 | 成功率 |
+|---|---|
+| E1 | 5/5 |
+| E2 | 5/5 |
+| E3 | 5/5 |
+| E4 | 4/5 |
+| E5 | 5/5 |
+| E6 | 5/5 |
+
+runs: /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/../results/runs_T1_20261225_212737.jsonl
+report: /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/../results/report_T1_20261225_212737.md

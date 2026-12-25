@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/run.py", line 312, in <module>
+    main()
+    ~~~~^^
+  File "/annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/run.py", line 279, in main
+    r = run_bsvg(args.bin, f, ki)
+  File "/annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/strocasso/eval/harness/run.py", line 204, in run_bsvg
+    m = re.search(r"<svg.*</svg>", text, re.S)
+        ^^
+NameError: name 're' is not defined. Did you forget to import 're'?

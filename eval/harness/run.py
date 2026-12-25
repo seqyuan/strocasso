@@ -1,5 +1,5 @@
 """A0.5 驱动器：条件 T1/T2/T3/B-SVG/scripted，指标与报告。零第三方依赖。"""
-import argparse, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 import fixtures as F
 import agent as A
 
