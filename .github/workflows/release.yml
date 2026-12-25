@@ -100,21 +100,31 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-13
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
+            optional: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
+            optional: false
+          # macOS 双架构共用 macos-latest（ARM runner 交叉编译 x86_64，纯 Rust 依赖可行）。
+          # macos-13 标签已退役；macOS runner 容量紧张时不阻塞发布（optional，
+          # 缺失平台入 release notes 审计，后续版本补齐）。
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            optional: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            optional: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup show
+      - name: Add target (cross-compile on ARM macOS)
+        run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release --locked -p strocasso-cli --target ${{ matrix.target }}
@@ -151,6 +161,12 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Verify required platforms (linux + windows)
+        run: |
+          set -euo pipefail
+          ls -la artifacts
+          test -f "artifacts/strocasso-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+          test -f "artifacts/strocasso-${GITHUB_REF_NAME}-x86_64-pc-windows-msvc.zip"
       - name: Checksums
         run: |
           set -euo pipefail
@@ -190,3 +206,22 @@ jobs:
 
           ---
           **CI gate exception:** this release shipped without a green CI run for its commit. Reason: ${SKIP_REASON}"
+      # Optional platforms (macOS) may be absent when runners are unavailable;
+      # the absence is audited in the release notes, not silently ignored.
+      - name: Note missing optional platforms in release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            if ! ls artifacts/strocasso-*"$t".tar.gz >/dev/null 2>&1; then
+              missing="${missing}- ${t}\n"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            existing="$(gh release view "$TAG" --json body --jq .body)"
+            printf -v note '%s\n\n---\n**Platform note:** macOS binaries not included in this release (GitHub-hosted macOS runner unavailable at build time):\n%b\nFollow-up release will add them.' "$existing" "$missing"
+            gh release edit "$TAG" --notes "$note"
+          fi

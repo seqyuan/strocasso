@@ -30,3 +30,10 @@
   mkdocs.yml site_url/repo_url 与 Cargo.toml repository 需同步更新）。
 - 备选：cargo-dist（下载通道不可用，延后）；VitePress/Docusaurus（需 node 生态，
   与 ennote 不一致，收益不抵切换成本）；mdBook（Rust 原生但主题/搜索/中文弱于 Material）。
+## 修正案（v0.1.0 首次发布实测）
+
+- macos-13 标签已退役（job 永久排队）；macOS runner 容量紧张时 queued job 被取消（零 steps）。
+- 矩阵调整：macOS 双架构共用 macos-latest（ARM runner 交叉编译 x86_64-apple-darwin，
+  纯 Rust 依赖可行）；macOS 标记 **optional**（continue-on-error），linux+windows 为必需
+  （release job 显式断言）。缺失可选平台入 release notes 审计，后续版本补齐——
+  runner 容量问题不阻塞发布，但缺失必须可见（不静默）。
