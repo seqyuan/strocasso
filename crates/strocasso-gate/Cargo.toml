@@ -1,0 +1,17 @@
+[package]
+name = "strocasso-gate"
+description = "Gate: approval state machine, single-use tokens, local stub (C-08). Agent cannot self-sign."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+strocasso-types = { path = "../strocasso-types" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
