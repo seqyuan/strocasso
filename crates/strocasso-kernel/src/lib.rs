@@ -495,6 +495,10 @@ impl Kernel {
             )
             .map_err(|_| KernelError::Cas)?;
         self.scene = working;
+        // 快照卫生：append 只回填它持有的快照克隆（dag.rs）；内存工作副本须同步，
+        // 否则持久化/导出的 scene.head 滞后一个 commit。DAG 仍是权威（C-17）。
+        self.scene.head = Some(commit.commit_id.clone());
+        self.scene.branch = commit.branch.clone();
         self.anchors = working_anchors;
         self.touched = fx.touched.clone();
         self.last_outcome = Some(outcome.clone());

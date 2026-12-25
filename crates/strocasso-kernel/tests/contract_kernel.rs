@@ -1249,3 +1249,53 @@ fn c05_mutation_stale_via_transitive_closure() {
         "传递闭包成员变更必须 stale: {out:?}"
     );
 }
+
+/// C-17 快照卫生：apply 后内存/持久化的 scene.head 必须等于 store head（不得滞后一个 commit）；
+/// commit 内嵌快照携带自身 id（append 回填），历史快照不可改写。
+/// 回归护栏：禁止以“回填已存快照”方式修复——那会违反 DAG 不可变性。
+#[test]
+fn c17_snapshot_head_hygiene() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let head1 = k.head();
+    assert_eq!(
+        k.scene().head.as_ref(),
+        Some(&head1),
+        "内存 scene.head 不得滞后（export scene_json 直接序列化 k.scene()）"
+    );
+
+    // 再推进一个 commit，排除首次提交的偶合
+    k.apply_ops(
+        "llm_actor",
+        "second",
+        vec![op(
+            json!({"op": "add_element", "id": "el_b", "role": "box", "type": "shape",
+                      "size": {"w": 100, "h": 80}, "at": {"x": 40, "y": 40}}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let head2 = k.head();
+    assert_ne!(head1, head2);
+    assert_eq!(k.scene().head.as_ref(), Some(&head2));
+
+    let dir = tempfile::tempdir().unwrap();
+    k.save(dir.path()).unwrap();
+    let v: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("state.json")).unwrap()).unwrap();
+    let h1 = serde_json::to_value(&head1).unwrap();
+    let h2 = serde_json::to_value(&head2).unwrap();
+    assert_eq!(v["scene"]["head"], h2, "持久化顶层 scene.head 不得滞后");
+    assert_eq!(v["store"]["heads"]["main"], h2);
+    assert_eq!(
+        v["store"]["snapshots"][h2.as_str().unwrap()][0]["head"],
+        h2,
+        "内嵌快照携带自身 id"
+    );
+    assert_eq!(
+        v["store"]["snapshots"][h1.as_str().unwrap()][0]["head"],
+        h1,
+        "历史快照不可改写"
+    );
+}

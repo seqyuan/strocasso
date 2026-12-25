@@ -246,3 +246,49 @@ async fn canvas_realtime_paint_wiring() {
         assert!(page.contains(marker), "画布页缺少接线标记: {marker}");
     }
 }
+
+/// 持久化失败不得把已成功的 commit 变成 500（内存权威，磁盘失败可闻报警）。
+#[tokio::test]
+async fn persist_failure_does_not_fail_commit() {
+    // store 指向普通文件之下 → mkdir/save 必败
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let store = blocker.join("store");
+
+    let gate = Arc::new(LocalGateStub::new());
+    let jobs = JobManager::new();
+    let kernel = Kernel::new(
+        strocasso_kernel::dag::empty_scene("s_persist", Default::default()),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        gate.clone(),
+    );
+    let kernel = wire_events(kernel, &jobs);
+    let state = RestState {
+        kernel: Arc::new(tokio::sync::Mutex::new(kernel)),
+        gate,
+        jobs,
+        store,
+        renderer: Arc::new(HeadlessRenderer::new()),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor": "llm_actor", "intent": "t",
+            "ops": [{"op": "add_element", "id": "el_a", "role": "box", "type": "shape",
+                     "size": {"w": 200, "h": 100}, "at": {"x": 100, "y": 100}}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "磁盘失败不得吞掉已成功的 commit");
+    let r: Value = resp.json().await.unwrap();
+    assert_eq!(r["status"], "committed");
+}

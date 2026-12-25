@@ -34,15 +34,17 @@ pub struct RestState {
     pub renderer: Arc<HeadlessRenderer>,
 }
 
-async fn persist(state: &RestState) {
+/// 持久化失败不得把已成功的 commit 变成 500（会诱导客户端重试），
+/// 但必须可闻报警——静默 .ok() 即丢状态（审稿 P3.11 关联缺陷）。
+async fn persist(state: &RestState) -> Result<(), String> {
     let k = state.kernel.lock().await;
-    k.save(&state.store).ok();
-    std::fs::create_dir_all(&state.store).ok();
-    std::fs::write(
-        state.store.join("gate.json"),
-        serde_json::to_vec_pretty(&state.gate.snapshot()).unwrap(),
-    )
-    .ok();
+    std::fs::create_dir_all(&state.store).map_err(|e| format!("mkdir store: {e}"))?;
+    k.save(&state.store)
+        .map_err(|e| format!("save state: {}", e.to_json()))?;
+    let gate = serde_json::to_vec_pretty(&state.gate.snapshot())
+        .map_err(|e| format!("serialize gate: {e}"))?;
+    std::fs::write(state.store.join("gate.json"), gate).map_err(|e| format!("write gate: {e}"))?;
+    Ok(())
 }
 
 pub fn router(state: RestState) -> Router {
@@ -103,7 +105,9 @@ async fn apply_ops(State(s): State<RestState>, Json(b): Json<ApplyBody>) -> impl
     match k.apply_ops(&b.actor, &b.intent, ops, base, None) {
         Ok(r) => {
             drop(k);
-            persist(&s).await;
+            if let Err(e) = persist(&s).await {
+                eprintln!("persist failed (commit in memory, disk may lag): {e}");
+            }
             (
                 axum::http::StatusCode::OK,
                 Json(serde_json::to_value(r).unwrap()),
@@ -149,7 +153,9 @@ async fn gate_approve(State(s): State<RestState>, Json(b): Json<ApproveBody>) ->
     let rid = strocasso_types::RequestId::from(b.request);
     match s.gate.approve(&rid, &b.by) {
         Ok(token) => {
-            persist(&s).await;
+            if let Err(e) = persist(&s).await {
+                eprintln!("persist failed (gate approval in memory, disk may lag): {e}");
+            }
             Json(json!({"token": token}))
         }
         Err(e) => Json(json!({"error": e.to_string()})),
@@ -197,7 +203,9 @@ async fn gesture_end(State(s): State<RestState>, Json(b): Json<GidBody>) -> impl
     let mut k = s.kernel.lock().await;
     let r = k.end_gesture(&b.gesture_id);
     drop(k);
-    persist(&s).await;
+    if let Err(e) = persist(&s).await {
+        eprintln!("persist failed (gesture commit in memory, disk may lag): {e}");
+    }
     match r {
         Ok(t) => Json(serde_json::to_value(t).unwrap()),
         Err(e) => Json(e.to_json()),

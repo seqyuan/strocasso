@@ -155,5 +155,5 @@ types  ✗→ 任何内部 crate
 | C-14 | solver::c14_* / solver::c14_iis_minimal_conflict_set / kernel::c14_rejection_has_repair_options | — | A0/P4 ✅ |
 | C-15 | kernel::c15_import_sanitize / render::c15_svg_export_sanitize / cli::c15_export_svg_gate_and_sanitize | — | A0/P4 ✅ |
 | C-16 | kernel::c16_gesture_coalescing / rest::rest_smoke | — | A1b ✅ |
-| C-17 | dep-check / kernel::c17_cache_not_authority | — | A0 ✅ |
+| C-17 | dep-check / kernel::c17_cache_not_authority / kernel::c17_snapshot_head_hygiene | — | A0 ✅ |
 | C-18 | kernel::c18_diffusion_writeback_content_only | — | A2 ✅ |
