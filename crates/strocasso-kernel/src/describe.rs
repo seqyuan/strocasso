@@ -320,6 +320,13 @@ pub fn build(
                     parent: st.parent.as_ref().map(|p| p.0.clone()),
                     layer: st.layer.clone(),
                     constraint_status: cstat,
+                    geometry_kind: match st.geometry.kind {
+                        GeometryKind::Bezier => "bezier".into(),
+                        GeometryKind::Polyline => "polyline".into(),
+                    },
+                    control_points: st.geometry.control_points.clone(),
+                    cap: st.style.cap.map(|c| c.as_str().to_string()),
+                    join: st.style.join.map(|j| j.as_str().to_string()),
                 }
             })
             .collect()

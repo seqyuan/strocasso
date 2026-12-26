@@ -1,7 +1,7 @@
 //! 事件契约（types 层）：kernel 发射，jobs/REST/WS 消费。
 //! 预览事件非权威（C-16）；提交事件携带 commit。
 
-use crate::{CommitId, Diff, ElementId, JobId, JobStatus, Rect, RequestId};
+use crate::{CommitId, Diff, ElementId, JobId, JobStatus, Rect, RequestId, Stroke};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -25,6 +25,20 @@ pub enum Event {
     Committed {
         commit: CommitId,
         diff: Diff,
+    },
+    /// 审稿 P7.1：笔触向量差流——携带真实几何/样式，客户端增量渲染（无需整帧光栅）。
+    /// added/updated 为完整 Stroke（含 control_points/style/z）；removed 为 id。
+    StrokeDelta {
+        commit: CommitId,
+        added: Vec<Stroke>,
+        updated: Vec<Stroke>,
+        removed: Vec<String>,
+    },
+    /// 审稿 P7.2：渲染就绪推送——图像主动推给订阅者（人+agent），取代 poll。
+    RenderReady {
+        commit: CommitId,
+        mode: String,
+        png_base64: String,
     },
     GateRequired {
         request_id: RequestId,

@@ -91,6 +91,15 @@ pub struct StrokeView {
     /// 审稿 P6.1：subject 为本 stroke 的约束状态折叠（可操控构图）。
     #[serde(default)]
     pub constraint_status: ConstraintStatus,
+    /// 审稿 P7.1：几何（客户端增量渲染 / agent 向量推理）。归一化控制点。
+    #[serde(default)]
+    pub geometry_kind: String,
+    #[serde(default)]
+    pub control_points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub cap: Option<String>,
+    #[serde(default)]
+    pub join: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

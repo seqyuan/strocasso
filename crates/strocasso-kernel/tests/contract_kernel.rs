@@ -2065,3 +2065,76 @@ fn p6_primitive_z_and_layering() {
     );
     assert!(err.is_err());
 }
+
+/// 审稿 P7.1：StrokeDelta 事件携带真实几何/样式（added/updated）。
+#[derive(Default)]
+struct CaptureSink(std::sync::Mutex<Vec<Event>>);
+impl EventSink for CaptureSink {
+    fn emit(&self, e: Event) {
+        self.0.lock().unwrap().push(e);
+    }
+}
+
+#[test]
+fn p7_stroke_delta_event() {
+    let sink = Arc::new(CaptureSink::default());
+    let mut k = Kernel::new(
+        dag_empty_scene(),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        Arc::new(LocalGateStub::new()),
+    )
+    .with_events(sink.clone());
+    k.apply_ops(
+        "a",
+        "add",
+        vec![op(json!({"op":"add_stroke","stroke":{"id":"s1",
+            "geometry":{"type":"polyline","control_points":[[0.1,0.1],[0.5,0.5]],"closure":"open"}}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    k.apply_ops(
+        "a",
+        "upd",
+        vec![op(json!({"op":"set_stroke_geometry","id":"s1",
+            "control_points":[[0.2,0.2],[0.6,0.6]]}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let evs = sink.0.lock().unwrap();
+    let deltas: Vec<&Event> = evs
+        .iter()
+        .filter(|e| matches!(e, Event::StrokeDelta { .. }))
+        .collect();
+    assert_eq!(deltas.len(), 2, "add + update 各一个 StrokeDelta");
+    match deltas[0] {
+        Event::StrokeDelta {
+            added,
+            updated,
+            removed,
+            ..
+        } => {
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].id, StrokeId::from("s1"));
+            assert_eq!(added[0].geometry.control_points.len(), 2);
+            assert!(updated.is_empty() && removed.is_empty());
+        }
+        _ => panic!(),
+    }
+    match deltas[1] {
+        Event::StrokeDelta {
+            added,
+            updated,
+            removed,
+            ..
+        } => {
+            assert!(added.is_empty());
+            assert_eq!(updated.len(), 1);
+            assert_eq!(updated[0].geometry.control_points[0], [0.2, 0.2]);
+            assert!(removed.is_empty());
+        }
+        _ => panic!(),
+    }
+}

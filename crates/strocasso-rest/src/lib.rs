@@ -4,6 +4,7 @@
 //! 手势：begin → preview（非权威，WS 广播）→ end（单 commit，C-16）。
 //! 长任务：JobManager + /events WS 订阅。最小画布：人机同编参考实现。
 
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -22,7 +23,9 @@ use strocasso_gate::{Gate, LocalGateStub};
 use strocasso_jobs::JobManager;
 use strocasso_kernel::{Kernel, Op};
 use strocasso_render::HeadlessRenderer;
-use strocasso_types::{CriticLoop, CritiqueOpts, ElementId, Event, JobKind, Lod, Rect, RenderMode};
+use strocasso_types::{
+    CriticLoop, CritiqueOpts, ElementId, Event, EventSink, JobKind, Lod, Rect, RenderMode,
+};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -65,6 +68,7 @@ pub fn router(state: RestState) -> Router {
         .route("/mutations", post(mutation_job))
         .route("/jobs/{id}", get(job_status))
         .route("/events", get(ws_events))
+        .route("/events/sse", get(events_sse))
         .with_state(state)
 }
 
@@ -73,8 +77,65 @@ pub async fn serve(
     addr: std::net::SocketAddr,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_with_listener(state, listener).await
+}
+
+/// 审稿 P7.2：预绑 listener 版本（测试可预知端口）。启动渲染 reactor + HTTP 服务。
+pub async fn serve_with_listener(
+    state: RestState,
+    listener: tokio::net::TcpListener,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    spawn_render_reactor(state.clone());
     axum::serve(listener, router(state)).await?;
     Ok(())
+}
+
+/// 审稿 P7.2：渲染 reactor。订阅事件总线，Committed 后 draft 渲染并广播 RenderReady——
+/// 图像主动推给所有订阅者（人+agent），取代 poll。渲染后端未装配则静默跳过。
+fn spawn_render_reactor(s: RestState) {
+    let mut rx = s.jobs.events.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Committed { commit, .. }) => {
+                    let png = {
+                        let mut k = s.kernel.lock().await;
+                        k.render_png(RenderMode::Draft).ok()
+                    };
+                    if let Some(bytes) = png {
+                        s.jobs.events.emit(Event::RenderReady {
+                            commit,
+                            mode: "draft".into(),
+                            png_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+/// 审稿 P7.3：SSE 事件流——agent 实时订阅通道（harness 无关，长连接 HTTP，取代 poll）。
+/// 转发总线全部事件（Committed/StrokeDelta/RenderReady/手势/job）。
+async fn events_sse(
+    State(s): State<RestState>,
+) -> Sse<impl futures_core::Stream<Item = Result<SseEvent, std::convert::Infallible>>> {
+    let stream = async_stream::stream! {
+        let mut rx = s.jobs.events.subscribe();
+        loop {
+            match rx.recv().await {
+                Ok(e) => yield Ok::<_, std::convert::Infallible>(
+                    SseEvent::default().data(serde_json::to_string(&e).unwrap()),
+                ),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    };
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn canvas_page() -> Html<&'static str> {

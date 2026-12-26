@@ -596,6 +596,7 @@ impl Kernel {
                 self.pinned.clone(),
             )
             .map_err(|_| KernelError::Cas)?;
+        let old_strokes = self.scene.strokes.clone();
         self.scene = working;
         // 快照卫生：append 只回填它持有的快照克隆（dag.rs）；内存工作副本须同步，
         // 否则持久化/导出的 scene.head 滞后一个 commit。DAG 仍是权威（C-17）。
@@ -672,6 +673,44 @@ impl Kernel {
             commit: result.result_commit.clone().unwrap(),
             diff: result.diff.clone(),
         });
+        // 审稿 P7.1：笔触向量差流（携带真实几何/样式，客户端增量渲染）。
+        {
+            let new_strokes = &self.scene.strokes;
+            let mut added = Vec::new();
+            let mut updated = Vec::new();
+            let mut removed = Vec::new();
+            for (id, st) in new_strokes {
+                match old_strokes.get(id) {
+                    None => added.push(st.clone()),
+                    Some(old) => {
+                        let changed = serde_json::to_value(&st.geometry).unwrap()
+                            != serde_json::to_value(&old.geometry).unwrap()
+                            || serde_json::to_value(&st.style).unwrap()
+                                != serde_json::to_value(&old.style).unwrap()
+                            || st.z != old.z
+                            || st.state != old.state
+                            || st.layer != old.layer
+                            || st.parent != old.parent;
+                        if changed {
+                            updated.push(st.clone());
+                        }
+                    }
+                }
+            }
+            for id in old_strokes.keys() {
+                if !new_strokes.contains_key(id) {
+                    removed.push(id.0.clone());
+                }
+            }
+            if !added.is_empty() || !updated.is_empty() || !removed.is_empty() {
+                self.events.emit(Event::StrokeDelta {
+                    commit: result.result_commit.clone().unwrap(),
+                    added,
+                    updated,
+                    removed,
+                });
+            }
+        }
         Ok(result)
     }
 

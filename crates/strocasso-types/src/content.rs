@@ -270,6 +270,16 @@ pub enum LineCap {
     Square,
 }
 
+impl LineCap {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Butt => "butt",
+            Self::Round => "round",
+            Self::Square => "square",
+        }
+    }
+}
+
 /// 线连接（审稿 P5.1）。None = miter（tiny-skia 默认，旧行为）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +287,16 @@ pub enum LineJoin {
     Miter,
     Round,
     Bevel,
+}
+
+impl LineJoin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Miter => "miter",
+            Self::Round => "round",
+            Self::Bevel => "bevel",
+        }
+    }
 }
 
 /// 声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量；

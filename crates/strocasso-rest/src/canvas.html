@@ -41,6 +41,7 @@ let elements = [], drag = null, ghosts = {};
 let baseImg = null, imgMode = null, imgCommit = null;
 // 审稿 P6.4：回放时间轴。replayCommit 非 null 时暂停自动 head 成像。
 let commits = [], replayCommit = null;
+let strokesMap = {};   // 审稿 P7.1：客户端向量笔触态（增量渲染）
 
 function log(m) {
   const d = document.getElementById('log');
@@ -60,6 +61,13 @@ async function refresh() {
     SCALE = DISPLAY_W / W;
   }
   elements = d.elements.filter(e => e.visibility === 'visible');
+  // 审稿 P7.1：从 describe 种子化客户端笔触态（几何/样式齐全）。
+  strokesMap = {};
+  for (const s of d.strokes || []) {
+    strokesMap[s.id] = {id: s.id, z: s.z || 0, state: s.state,
+      style: {color: s.color, width: s.width, fill: s.fill, cap: s.cap, join: s.join},
+      geometry: {type: s.geometry_kind, control_points: s.control_points, closure: s.closed ? 'closed' : 'open'}};
+  }
   if (replayCommit === null) imgCommit = d.commit;
   draw(); badge();
 }
@@ -105,9 +113,41 @@ document.getElementById('timeline').addEventListener('input', async ev => {
   tlLabel();
   if (replayCommit) await renderCommit(replayCommit);
 });
+// 审稿 P7.1：客户端向量渲染——只画新笔触，无需整帧光栅（tldraw/Excalidraw 模式）。
+function strokePath(st) {
+  const pts = (st.geometry.control_points || []).map(([x, y]) => [x * W, y * H]);
+  if (pts.length < 2) return null;
+  const p = new Path2D();
+  p.moveTo(pts[0][0], pts[0][1]);
+  if (st.geometry.type === 'bezier') {
+    let i = 1;
+    while (i + 2 < pts.length) { p.bezierCurveTo(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], pts[i+2][0], pts[i+2][1]); i += 3; }
+    while (i < pts.length) { p.lineTo(pts[i][0], pts[i][1]); i++; }
+  } else {
+    for (let k = 1; k < pts.length; k++) p.lineTo(pts[k][0], pts[k][1]);
+  }
+  if (st.geometry.closure === 'closed') p.closePath();
+  return p;
+}
+function paintStroke(st) {
+  const p = strokePath(st); if (!p) return;
+  if (st.geometry.closure === 'closed') {
+    const fc = (st.style.fill == null) ? st.style.color : st.style.fill;
+    if (fc !== 'none') { ctx.fillStyle = fc; ctx.fill(p); }
+  }
+  ctx.strokeStyle = st.style.color; ctx.lineWidth = st.style.width;
+  ctx.lineCap = st.style.cap || 'butt'; ctx.lineJoin = st.style.join || 'miter';
+  ctx.stroke(p);
+}
+function drawStrokesClient(ids) {
+  const list = ids ? ids.map(id => strokesMap[id]).filter(Boolean) : Object.values(strokesMap);
+  list.sort((a, b) => (a.z - b.z) || (a.id < b.id ? -1 : 1));
+  for (const st of list) if (st.state !== 'deprecated') paintStroke(st);
+}
 function draw() {
   ctx.clearRect(0, 0, W, H);
   if (baseImg) ctx.drawImage(baseImg, 0, 0, W, H);
+  else drawStrokesClient();
   if (!baseImg || document.getElementById('wf').checked) {
     for (const e of elements) {
       const [x, y, w, h] = e.bbox_px;
@@ -235,8 +275,22 @@ async function loadReqs() {
 const ws = new WebSocket(`ws://${location.host}/events`);
 ws.onmessage = m => {
   const e = JSON.parse(m.data);
+  if (e.event === 'render_ready') {           // 审稿 P7.2：图像推送，无需 poll
+    const img = new Image();
+    img.onload = () => { if (replayCommit !== null) return; baseImg = img; imgMode = e.mode; imgCommit = e.commit; draw(); badge(); };
+    img.src = 'data:image/png;base64,' + e.png_base64;
+    return;
+  }
+  if (e.event === 'stroke_delta') {           // 审稿 P7.1：向量差 → 增量渲染
+    for (const st of e.added || []) strokesMap[st.id] = st;
+    for (const st of e.updated || []) strokesMap[st.id] = st;
+    for (const id of e.removed || []) delete strokesMap[id];
+    if (replayCommit === null) drawStrokesClient([...(e.added || []), ...(e.updated || [])].map(s => s.id));
+    log('stroke_delta +' + (e.added || []).length + ' ~' + (e.updated || []).length + ' -' + (e.removed || []).length);
+    return;
+  }
   log('WS ' + m.data.slice(0, 120));
-  if (e.event === 'committed') { refresh(); loadCommits(); if (replayCommit === null) { scheduleRender('draft'); pokeIdle(); } }
+  if (e.event === 'committed') { refresh(); loadCommits(); if (replayCommit === null) pokeIdle(); }
   if (e.event === 'gesture_preview') { ghosts[e.gesture_id] = {rect: e.rect}; draw(); }
   if (e.event === 'gesture_ended') { delete ghosts[e.gesture_id]; draw(); }
 };

@@ -436,3 +436,89 @@ async fn rest_replay_commits_and_render_at() {
         .unwrap();
     assert!(e.get("error").is_some(), "unknown commit rejected");
 }
+
+/// 审稿 P7.1/P7.2/P7.3：SSE 事件流推送 stroke_delta + render_ready（agent 实时通道）。
+#[tokio::test]
+async fn rest_sse_streams_stroke_delta_and_render_ready() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().to_path_buf();
+    let gate = Arc::new(LocalGateStub::new());
+    let jobs = JobManager::new();
+    let kernel = Kernel::new(
+        strocasso_kernel::dag::empty_scene("s_sse", Default::default()),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        gate.clone(),
+    )
+    .with_render(Arc::new(HeadlessRenderer::new()));
+    let kernel = wire_events(kernel, &jobs);
+    kernel.save(&store).unwrap();
+    let state = RestState {
+        kernel: Arc::new(tokio::sync::Mutex::new(kernel)),
+        gate,
+        jobs,
+        store,
+        renderer: Arc::new(HeadlessRenderer::new()),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        strocasso_rest::serve_with_listener(state, listener)
+            .await
+            .unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{base}/events/sse"))
+        .send()
+        .await
+        .unwrap();
+    let mut stream = resp.bytes_stream();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let r: Value = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor":"a","ops":[
+            {"op":"add_stroke","stroke":{"id":"s1",
+             "geometry":{"type":"polyline","control_points":[[0.1,0.1],[0.5,0.5]],"closure":"open"}}}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "committed");
+    let mut buf = String::new();
+    let (mut got_delta, mut got_render) = (false, false);
+    for _ in 0..100 {
+        tokio::select! {
+            chunk = stream.next() => {
+                if let Some(Ok(bytes)) = chunk {
+                    buf.push_str(&String::from_utf8_lossy(&bytes));
+                    while let Some(pos) = buf.find("\n\n") {
+                        let frame = buf[..pos].to_string();
+                        buf.drain(..pos + 2);
+                        for line in frame.lines() {
+                            if let Some(data) = line.strip_prefix("data: ") {
+                                if let Ok(e) = serde_json::from_str::<Value>(data) {
+                                    if e["event"] == "stroke_delta" { got_delta = true; }
+                                    if e["event"] == "render_ready" {
+                                        got_render = true;
+                                        assert!(e["png_base64"].as_str().is_some());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+        if got_delta && got_render {
+            break;
+        }
+    }
+    assert!(got_delta, "SSE 推送 stroke_delta");
+    assert!(got_render, "SSE 推送 render_ready");
+}
