@@ -32,3 +32,7 @@
 ---
 
 {% include "../docs/adr/0008-fonts-inter-metrics-v1.md" %}
+
+---
+
+{% include "../docs/adr/0009-crdt-authority.md" %}

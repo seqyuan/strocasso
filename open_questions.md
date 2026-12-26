@@ -12,7 +12,7 @@
 | 6 | 字体选择 | ✅ P3 实装：InterVariable.ttf 入库 + metrics_v1（ttf-parser/rustybuzz，ADR-0008）；StubMetrics 保留测试/回退；CJK 1em fallback 约定 | ✅ 已解决 |
 | 7 | 许可/仓库名 | MIT/Apache-2.0 已定；仓库名工作假设 seqyuan/strocasso（mkdocs.yml 已用），待用户确认后同步 Cargo.toml repository | 待确认 |
 | 8 | Go 备选 | 不推荐（确定性渲染栈/类型契约损失）；见 repo-engineering §1.5 | 已判定 |
-| 9 | 元数据存储 | rusqlite（head CAS/去重/审批）+ 内容寻址文件对象为终态；A0 用 state.json。**过渡已落地（v0.1.3）**：store 目录 advisory flock 单写者，第二进程 fail-fast（StoreLocked），drop 释放；跨进程 lost-update 关闭。**审稿 P5.5**：serve-http 写 endpoint.json，CLI 遇 StoreLocked 自动转发 REST（验活后），单写者不变量保留、CLI 退化为客户端 | 已判定（过渡已实施） |
+| 9 | 元数据存储 | rusqlite（head CAS/去重/审批）+ 内容寻址文件对象为终态；A0 用 state.json。**过渡已落地（v0.1.3）**：store 目录 advisory flock 单写者，第二进程 fail-fast（StoreLocked），drop 释放；跨进程 lost-update 关闭。**审稿 P5.5**：serve-http 写 endpoint.json，CLI 遇 StoreLocked 自动转发 REST（验活后），单写者不变量保留、CLI 退化为客户端。**CRDT 权威化另见 ADR-0009（提议待裁决）**：rusqlite CAS 与 CRDT intent 归并不互斥 | 已判定（过渡已实施；终态待 ADR-0009） |
 | 10 | 契约测试骨架形态 | 行为测试先写为 `#[ignore]`（ADR-0004）；A0 已转绿 12，余 4（A2/A1a/A1b） | 进行中 |
 | 11 | canonical 浮点精度 | 定点 6 位小数（canonical_v1）；求解器内存 f64 | 已判定 |
 | 12 | scene_hash 覆盖范围 | 内容投影，不含 head/branch/索引元数据/存储引用 | 已判定 |
@@ -20,4 +20,4 @@
 | 14 | E4 欠约束修复引导 | repair_options 增加"弱优先级补自由度"提示（A0.5 失败模式分析） | 开放（A1a 顺带） |
 | 15 | Release Linux glibc 兼容 | 根治已实施：x86_64-unknown-linux-musl 静态目标（零 C 依赖）；本机 static-pie 验证通过，glibc 2.28 可跑；CI 矩阵已加，待 v0.1.1 发布。注：审稿 P5.5 后 reqwest 亦为 CLI 运行时依赖（blocking、default-features=false、无 TLS，纯 Rust），musl 静态不受影响 | 已解决（待发布） |
 | 16 | 笔触语义接入 solver + critic 默认接线 | **P6 已落**：P6.1 stroke 以平移自由度接入 solver（coincide 锚点约束「轮心=后叉端点」+ relative_to/absolute/align，anchor 接 stroke，economy 平移不变，C-13 稳定，describe constraint_status）；P6.3 critic sidecar 自动探测（配置 python+脚本在→sidecar，否则 stub 仪器串显式标注）；P6.4 回放（/commits + render-at-commit + 画布时间轴滑块）。**余 P6.2**：group/role 寻址（describe/critique/freeze 按部件聚合） | 进行中（P6.2 余） |
-| 17 | 实时流式成像（人机共视） | **P7/P8/P9 已落**：P7 StrokeDelta 向量差 + RenderReady 推送 + SSE + 画布增量渲染；P8.1 渐进光栅帧；P8.2 strocasso-crdt（Loro 合并引擎 + /crdt/merge）；P9 流式扩散（DiffusionProgress + inpaint_stream + SidecarDiffusion + sidecar/diffusion.py + /diffuse job，C-18 回写）。**权威约束**：CRDT 为合并层非权威（C-17），权威化需 ADR。**余**：real diffusers 后端需 GPU/模型（env gated，同 B0）；CRDT 权威化 ADR | 进行中（real 模型/ADR 余） |
+| 17 | 实时流式成像（人机共视） | **P7/P8/P9 已落**：P7 StrokeDelta 向量差 + RenderReady 推送 + SSE + 画布增量渲染；P8.1 渐进光栅帧；P8.2 strocasso-crdt（Loro 合并引擎 + /crdt/merge）；P9 流式扩散（DiffusionProgress + inpaint_stream + SidecarDiffusion + sidecar/diffusion.py + /diffuse job，C-18 回写）。**权威约束**：CRDT 为合并层非权威（C-17），权威化需 ADR。**余**：real diffusers 后端需 GPU/模型（env gated，同 B0）；CRDT 权威化 **ADR-0009 已起草待裁决**（推荐 A 保守：P7 共视已足，CRDT 权威化需修订公理） | 进行中（real 模型/ADR-0009 余） |
