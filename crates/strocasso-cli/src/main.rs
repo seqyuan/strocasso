@@ -33,6 +33,9 @@ enum Cmd {
     Init {
         #[arg(long, default_value = "s_001")]
         id: String,
+        /// 画布尺寸 WxH（如 1600x900）；缺省 1200x800
+        #[arg(long)]
+        canvas: Option<String>,
     },
     /// 批量事务（ops JSON 数组文件）
     Apply {
@@ -109,6 +112,23 @@ enum GateCmd {
         #[arg(long)]
         request: String,
     },
+}
+
+/// 解析 --canvas WxH（审稿 P1.4）；上限 8192 = 渲染器边界。
+fn parse_canvas(s: &str) -> Result<strocasso_types::Canvas, String> {
+    let (ws, hs) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| "expected WxH, e.g. 1600x900".to_string())?;
+    let w: f64 = ws.trim().parse().map_err(|_| "bad width".to_string())?;
+    let h: f64 = hs.trim().parse().map_err(|_| "bad height".to_string())?;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || w > 8192.0 || h > 8192.0 {
+        return Err("canvas must be finite, positive, <= 8192".into());
+    }
+    Ok(strocasso_types::Canvas {
+        w,
+        h,
+        unit: "px".into(),
+    })
 }
 
 fn load_gate(store: &std::path::Path) -> Arc<LocalGateStub> {
@@ -189,8 +209,12 @@ fn main() {
     let cli = Cli::parse();
     let gate = load_gate(&cli.store);
     match cli.cmd {
-        Cmd::Init { id } => {
-            let scene = strocasso_kernel::dag::empty_scene(&id, Default::default());
+        Cmd::Init { id, canvas } => {
+            let cv = match canvas {
+                Some(s) => parse_canvas(&s).unwrap_or_else(|e| fail(json!({"error": e}))),
+                None => Default::default(),
+            };
+            let scene = strocasso_kernel::dag::empty_scene(&id, cv);
             let k = Kernel::new(
                 scene,
                 Arc::new(InterMetrics::new()),

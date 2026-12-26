@@ -68,6 +68,7 @@ async fn rest_apply_gesture_ws_render() {
         .await
         .unwrap();
     assert_eq!(d["elements"].as_array().unwrap().len(), 1);
+    assert_eq!(d["canvas"]["w"], 1200.0, "describe 暴露 canvas（P1.4）");
 
     // WS 订阅
     let ws_url = base.replace("http://", "ws://") + "/events";

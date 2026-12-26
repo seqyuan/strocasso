@@ -308,6 +308,7 @@ pub fn build(
         commit,
         mode: RenderMode::Summary,
         lod,
+        canvas: scene.canvas.clone(),
         layout_summary: summary,
         elements,
         strokes,

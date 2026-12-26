@@ -94,6 +94,12 @@ pub enum Op {
     SetMode {
         mode: SceneMode,
     },
+    /// 画布尺寸（审稿 P1.4）。相对约束（%canvas）随求解重缩放；绝对 px 尺寸不变；
+    /// 归一化 stroke 几何不变（C-10）。上限 8192 = 渲染器 InvalidCanvas 边界。
+    SetCanvas {
+        w: f64,
+        h: f64,
+    },
     Freeze {
         targets: Vec<String>,
         reason: String,
@@ -599,6 +605,23 @@ pub fn execute(
             }
             Op::SetMode { mode } => {
                 scene.mode = *mode;
+            }
+            Op::SetCanvas { w, h } => {
+                let (w, h) = (*w, *h);
+                if !w.is_finite()
+                    || !h.is_finite()
+                    || w <= 0.0
+                    || h <= 0.0
+                    || w > 8192.0
+                    || h > 8192.0
+                {
+                    return Err(reject(
+                        format!("canvas {w}x{h} invalid: finite, positive, <= 8192 required"),
+                        vec![json!({"op": "set_canvas", "w": 1200, "h": 800})],
+                    ));
+                }
+                scene.canvas.w = w;
+                scene.canvas.h = h;
             }
             Op::Freeze {
                 targets,

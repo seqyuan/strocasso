@@ -30,7 +30,8 @@
 </div>
 <script>
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
-const SCALE = 720 / 1200;
+const DISPLAY_W = 720;
+let W = 1200, H = 800, SCALE = DISPLAY_W / W;
 let elements = [], drag = null, ghosts = {};
 let baseImg = null, imgMode = null, imgCommit = null;
 
@@ -45,13 +46,19 @@ function badge() {
 }
 async function refresh() {
   const d = await (await fetch('/describe?lod=full')).json();
+  if (d.canvas && d.canvas.w > 0 && d.canvas.h > 0) { // SetCanvas 后 UI 自适应（审稿 P1.4）
+    W = d.canvas.w; H = d.canvas.h;
+    cv.width = W; cv.height = H;
+    cv.style.height = (DISPLAY_W * H / W) + 'px';
+    SCALE = DISPLAY_W / W;
+  }
   elements = d.elements.filter(e => e.visibility === 'visible');
   imgCommit = d.commit;
   draw(); badge();
 }
 function draw() {
-  ctx.clearRect(0, 0, 1200, 800);
-  if (baseImg) ctx.drawImage(baseImg, 0, 0, 1200, 800);
+  ctx.clearRect(0, 0, W, H);
+  if (baseImg) ctx.drawImage(baseImg, 0, 0, W, H);
   if (!baseImg || document.getElementById('wf').checked) {
     for (const e of elements) {
       const [x, y, w, h] = e.bbox_px;

@@ -1511,3 +1511,59 @@ fn c14_coordinate_space_px_and_domain() {
         .unwrap_err();
     assert!(matches!(err, KernelError::Rejected { .. }));
 }
+
+/// 审稿 P1.4：SetCanvas —— 相对约束重缩放、绝对 px 不变、归一化 stroke 不变（C-10）；
+/// describe 暴露 canvas；非法尺寸拒绝。
+#[test]
+fn set_canvas_rescales_relative_keeps_normalized() {
+    let mut k = kernel();
+    k.apply_ops(
+        "llm_actor",
+        "setup",
+        vec![
+            op(json!({"op": "add_element", "id": "rel", "role": "box", "type": "shape",
+                      "size": {"w": "50%canvas.w", "h": "25%canvas.h"}, "at": {"x": 100, "y": 100}})),
+            op(json!({"op": "add_element", "id": "abs", "role": "box", "type": "shape",
+                      "size": {"w": 200, "h": 100}, "at": {"x": 40, "y": 40}})),
+            op(json!({"op": "add_stroke", "stroke": {
+                "id": "st_c",
+                "geometry": {"type": "polyline", "control_points": [[0.25, 0.25], [0.75, 0.75]], "closure": "open"}
+            }})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    k.apply_ops(
+        "llm_actor",
+        "resize canvas",
+        vec![op(json!({"op": "set_canvas", "w": 2400, "h": 1600}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let d = k.describe(Lod::Full, false);
+    assert_eq!(d.canvas.w, 2400.0);
+    assert_eq!(d.canvas.h, 1600.0);
+    let rel = d.elements.iter().find(|e| e.id.0 == "rel").unwrap();
+    let abs = d.elements.iter().find(|e| e.id.0 == "abs").unwrap();
+    assert!(
+        (rel.bbox_px[2] - 1200.0).abs() < 1.0,
+        "50%canvas.w 随画布重缩放"
+    );
+    assert!((abs.bbox_px[2] - 200.0).abs() < 1e-9, "绝对 px 不变");
+    let pts = &k.scene().strokes[&StrokeId::from("st_c")]
+        .geometry
+        .control_points;
+    assert_eq!(pts, &vec![[0.25, 0.25], [0.75, 0.75]], "归一化不变（C-10）");
+
+    for (w, h) in [
+        (0.0, 800.0),
+        (-5.0, 800.0),
+        (9000.0, 800.0),
+        (1200.0, f64::NAN),
+    ] {
+        let r = k.apply_ops("a", "bad", vec![Op::SetCanvas { w, h }], None, None);
+        assert!(matches!(r, Err(KernelError::Rejected { .. })), "{w}x{h}");
+    }
+}

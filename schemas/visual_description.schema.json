@@ -4,6 +4,7 @@
   "type": "object",
   "required": [
     "affected_regions",
+    "canvas",
     "commit",
     "economy",
     "elements",
@@ -23,6 +24,14 @@
       "items": {
         "type": "string"
       }
+    },
+    "canvas": {
+      "description": "画布尺寸（UI 适配与坐标换算的单一事实源，审稿 P1.4）。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Canvas"
+        }
+      ]
     },
     "commit": {
       "type": "string"
@@ -79,6 +88,27 @@
     }
   },
   "definitions": {
+    "Canvas": {
+      "type": "object",
+      "required": [
+        "h",
+        "unit",
+        "w"
+      ],
+      "properties": {
+        "h": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "w": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
     "ConstraintStatus": {
       "type": "string",
       "enum": [

@@ -306,3 +306,31 @@ fn c15_export_svg_gate_and_sanitize() {
 
     std::fs::remove_dir_all(&store).ok();
 }
+
+#[test]
+fn init_canvas_flag_and_set_canvas_op() {
+    let store = tmp_store("canvas");
+    run(&store, &["init", "--canvas", "1600x900"]);
+    let info = run(&store, &["info"]);
+    assert_eq!(info["canvas"]["w"], 1600.0);
+    assert_eq!(info["canvas"]["h"], 900.0);
+
+    let ops = store.join("ops_canvas.json");
+    std::fs::write(
+        &ops,
+        serde_json::to_vec(&json!([{"op": "set_canvas", "w": 800, "h": 600}])).unwrap(),
+    )
+    .unwrap();
+    let r = run(
+        &store,
+        &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
+    );
+    assert_eq!(r["status"], "committed");
+    let d = run(&store, &["describe"]);
+    assert_eq!(d["canvas"]["w"], 800.0);
+    assert_eq!(d["canvas"]["h"], 600.0);
+
+    let bad = tmp_store("canvas_bad");
+    let e = run(&bad, &["init", "--canvas", "0x900"]);
+    assert!(e["error"].as_str().unwrap().contains("positive"));
+}

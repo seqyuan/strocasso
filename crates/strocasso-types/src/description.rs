@@ -2,8 +2,8 @@
 //! 描述类型可携带测量投影值；内容类型不可（C-01）。
 
 use crate::{
-    CommitId, ConstraintId, ConstraintStatus, ElementId, ElementState, EvidenceStatus, SourceTag,
-    StrokeId, StrokeState,
+    Canvas, CommitId, ConstraintId, ConstraintStatus, ElementId, ElementState, EvidenceStatus,
+    SourceTag, StrokeId, StrokeState,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,8 @@ pub struct VisualDescription {
     pub commit: CommitId,
     pub mode: RenderMode,
     pub lod: Lod,
+    /// 画布尺寸（UI 适配与坐标换算的单一事实源，审稿 P1.4）。
+    pub canvas: Canvas,
     /// 关系优先的自然语言布局摘要。
     pub layout_summary: String,
     pub elements: Vec<ElementView>,

@@ -813,6 +813,7 @@ impl Kernel {
     pub fn scene_info(&self) -> Value {
         json!({
             "scene_id": self.scene.scene_id, "head": self.head(), "branch": "main",
+            "canvas": self.scene.canvas,
             "mode": self.scene.mode, "layers": self.scene.layers,
             "economy": self.scene.economy, "dod": self.scene.dod,
             "branches": self.store.branches(),
