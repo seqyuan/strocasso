@@ -275,6 +275,12 @@ async function loadReqs() {
 const ws = new WebSocket(`ws://${location.host}/events`);
 ws.onmessage = m => {
   const e = JSON.parse(m.data);
+  if (e.event === 'render_progress') {        // 审稿 P8.1：渐进部分帧
+    const img = new Image();
+    img.onload = () => { if (replayCommit !== null) return; baseImg = img; imgMode = e.mode + ' ' + e.drawn + '/' + e.total; imgCommit = e.commit; draw(); badge(); };
+    img.src = 'data:image/png;base64,' + e.png_base64;
+    return;
+  }
   if (e.event === 'render_ready') {           // 审稿 P7.2：图像推送，无需 poll
     const img = new Image();
     img.onload = () => { if (replayCommit !== null) return; baseImg = img; imgMode = e.mode; imgCommit = e.commit; draw(); badge(); };

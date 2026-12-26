@@ -16,6 +16,7 @@ strocasso-gate = { path = "../strocasso-gate" }
 strocasso-fonts = { path = "../strocasso-fonts" }
 strocasso-evidence = { path = "../strocasso-evidence" }
 strocasso-render = { path = "../strocasso-render" }
+strocasso-crdt = { path = "../strocasso-crdt" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 serde.workspace = true

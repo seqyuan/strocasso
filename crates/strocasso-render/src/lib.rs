@@ -249,86 +249,136 @@ impl HeadlessRenderer {
         let mut ordered: Vec<&strocasso_types::Stroke> = scene.strokes.values().collect();
         ordered.sort_by(|a, b| a.z.cmp(&b.z).then_with(|| a.id.cmp(&b.id)));
         for st in ordered {
-            if st.state == StrokeState::Deprecated {
-                continue;
-            }
-            let ghost = st.state == StrokeState::Ghost;
-            if ghost && mode != RenderMode::Underdrawing {
-                continue;
-            }
-            let pts: Vec<(f32, f32)> = st
-                .geometry
-                .control_points
-                .iter()
-                .map(|[x, y]| ((*x * scene.canvas.w) as f32, (*y * scene.canvas.h) as f32))
-                .collect();
-            if pts.len() < 2 {
-                continue;
-            }
-            let mut pb = PathBuilder::new();
-            pb.move_to(pts[0].0, pts[0].1);
-            match st.geometry.kind {
-                strocasso_types::GeometryKind::Bezier => {
-                    let mut i = 1;
-                    while i + 2 < pts.len() {
-                        pb.cubic_to(
-                            pts[i].0,
-                            pts[i].1,
-                            pts[i + 1].0,
-                            pts[i + 1].1,
-                            pts[i + 2].0,
-                            pts[i + 2].1,
-                        );
-                        i += 3;
-                    }
-                    while i < pts.len() {
-                        pb.line_to(pts[i].0, pts[i].1);
-                        i += 1;
-                    }
+            self.draw_one_stroke(pm, scene, st, mode);
+        }
+    }
+
+    /// 审稿 P8.1：单笔绘制（渐进渲染复用）。deprecated/ghost/少于 2 点 → 跳过。
+    fn draw_one_stroke(
+        &self,
+        pm: &mut Pixmap,
+        scene: &Scene,
+        st: &strocasso_types::Stroke,
+        mode: RenderMode,
+    ) {
+        if st.state == StrokeState::Deprecated {
+            return;
+        }
+        let ghost = st.state == StrokeState::Ghost;
+        if ghost && mode != RenderMode::Underdrawing {
+            return;
+        }
+        let pts: Vec<(f32, f32)> = st
+            .geometry
+            .control_points
+            .iter()
+            .map(|[x, y]| ((*x * scene.canvas.w) as f32, (*y * scene.canvas.h) as f32))
+            .collect();
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        match st.geometry.kind {
+            strocasso_types::GeometryKind::Bezier => {
+                let mut i = 1;
+                while i + 2 < pts.len() {
+                    pb.cubic_to(
+                        pts[i].0,
+                        pts[i].1,
+                        pts[i + 1].0,
+                        pts[i + 1].1,
+                        pts[i + 2].0,
+                        pts[i + 2].1,
+                    );
+                    i += 3;
                 }
-                strocasso_types::GeometryKind::Polyline => {
-                    for p in &pts[1..] {
-                        pb.line_to(p.0, p.1);
-                    }
+                while i < pts.len() {
+                    pb.line_to(pts[i].0, pts[i].1);
+                    i += 1;
                 }
             }
-            if st.geometry.closure == strocasso_types::Closure::Closed {
-                pb.close();
-            }
-            if let Some(path) = pb.finish() {
-                let alpha = if ghost { 90 } else { 255 };
-                // declared 样式（审稿 P2.5）；ghost 透明度保留过程语义。
-                let mut c = parse_color(&st.style.color);
-                c.set_alpha(alpha as f32 / 255.0);
-                // 闭合 stroke 填充（审稿 P2.6/P5.1）：先填后描。
-                // fill=None 沿用 color（旧行为）；"none" 只描边；#RRGGBB 独立填充色。
-                if st.geometry.closure == strocasso_types::Closure::Closed {
-                    let fill_color = match &st.style.fill {
-                        None => Some(c),
-                        Some(f) if f == "none" => None,
-                        Some(f) => {
-                            let mut fc = parse_color(f);
-                            fc.set_alpha(alpha as f32 / 255.0);
-                            Some(fc)
-                        }
-                    };
-                    if let Some(fc) = fill_color {
-                        let mut fp = Paint::default();
-                        fp.set_color(fc);
-                        pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
-                    }
+            strocasso_types::GeometryKind::Polyline => {
+                for p in &pts[1..] {
+                    pb.line_to(p.0, p.1);
                 }
-                let mut sp = Paint::default();
-                sp.set_color(c);
-                let stroke = tiny_skia::Stroke {
-                    width: st.style.width as f32,
-                    line_cap: map_cap(st.style.cap),
-                    line_join: map_join(st.style.join),
-                    ..Default::default()
-                };
-                pm.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
             }
         }
+        if st.geometry.closure == strocasso_types::Closure::Closed {
+            pb.close();
+        }
+        if let Some(path) = pb.finish() {
+            let alpha = if ghost { 90 } else { 255 };
+            let mut c = parse_color(&st.style.color);
+            c.set_alpha(alpha as f32 / 255.0);
+            if st.geometry.closure == strocasso_types::Closure::Closed {
+                let fill_color = match &st.style.fill {
+                    None => Some(c),
+                    Some(f) if f == "none" => None,
+                    Some(f) => {
+                        let mut fc = parse_color(f);
+                        fc.set_alpha(alpha as f32 / 255.0);
+                        Some(fc)
+                    }
+                };
+                if let Some(fc) = fill_color {
+                    let mut fp = Paint::default();
+                    fp.set_color(fc);
+                    pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            let mut sp = Paint::default();
+            sp.set_color(c);
+            let stroke = tiny_skia::Stroke {
+                width: st.style.width as f32,
+                line_cap: map_cap(st.style.cap),
+                line_join: map_join(st.style.join),
+                ..Default::default()
+            };
+            pm.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
+        }
+    }
+
+    /// 审稿 P8.1：渐进光栅——逐批绘制 stroke，每批回调部分帧 (drawn, total, png)。
+    /// max_frames 节流帧数（编码成本）。返回最终整帧。过程帧非权威（不缓存，C-17）。
+    pub fn render_progressive(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+        mode: RenderMode,
+        max_frames: usize,
+        mut on_frame: impl FnMut(usize, usize, Vec<u8>),
+    ) -> Result<Vec<u8>, RenderError> {
+        let w = scene.canvas.w as u32;
+        let h = scene.canvas.h as u32;
+        if w == 0 || h == 0 || w > 8192 || h > 8192 {
+            return Err(RenderError::InvalidCanvas);
+        }
+        let mut pm = Pixmap::new(w, h).ok_or(RenderError::InvalidCanvas)?;
+        pm.fill(Color::WHITE);
+        match mode {
+            RenderMode::Draft => {
+                self.draw_elements(&mut pm, scene, values, false, mode);
+            }
+            RenderMode::Debug | RenderMode::Formal => {
+                self.draw_elements(&mut pm, scene, values, true, mode);
+                self.draw_elements(&mut pm, scene, values, false, mode);
+            }
+            _ => {}
+        }
+        let mut ordered: Vec<&strocasso_types::Stroke> = scene.strokes.values().collect();
+        ordered.sort_by(|a, b| a.z.cmp(&b.z).then_with(|| a.id.cmp(&b.id)));
+        let total = ordered.len();
+        let batch = (total / max_frames.max(1)).max(1);
+        for (i, st) in ordered.iter().enumerate() {
+            self.draw_one_stroke(&mut pm, scene, st, mode);
+            if (i + 1) % batch == 0 || i + 1 == total {
+                if let Ok(bytes) = pm.encode_png() {
+                    on_frame(i + 1, total, bytes);
+                }
+            }
+        }
+        pm.encode_png().map_err(|e| RenderError::Png(e.to_string()))
     }
 
     /// 墨迹覆盖率（computed，geometry_v1）。
@@ -945,6 +995,50 @@ mod fill_tests {
         let svg = export_svg(&s, &BTreeMap::new()).unwrap();
         assert!(svg.contains("stroke-linecap=\"round\""));
         assert!(svg.contains("stroke-linejoin=\"round\""));
+    }
+
+    /// 审稿 P8.1：渐进帧逐批增长，终帧 == 整帧渲染。
+    #[test]
+    fn p8_progressive_frames_grow_to_full() {
+        let r = HeadlessRenderer::new();
+        let mut s = tests::strocasso_kernel_test_scene();
+        for i in 0..6 {
+            let id = format!("st_{i}");
+            s.strokes.insert(
+                StrokeId::from(id.clone()),
+                Stroke {
+                    id: StrokeId::from(id.clone()),
+                    geometry: Geometry {
+                        kind: GeometryKind::Polyline,
+                        control_points: vec![
+                            [0.1 + 0.05 * i as f64, 0.1],
+                            [0.2 + 0.05 * i as f64, 0.8],
+                        ],
+                        closure: Closure::Open,
+                    },
+                    style: StrokeStyle {
+                        color: "#141414".into(),
+                        width: 3.0,
+                        ..Default::default()
+                    },
+                    ..stroke_defaults()
+                },
+            );
+        }
+        let mut frames = Vec::new();
+        let final_png = r
+            .render_progressive(&s, &BTreeMap::new(), RenderMode::LineOnly, 3, |d, t, b| {
+                frames.push((d, t, b));
+            })
+            .unwrap();
+        assert!(frames.len() >= 2, "多帧: {}", frames.len());
+        assert!(frames.iter().all(|(_, t, _)| *t == 6));
+        assert!(frames.windows(2).all(|w| w[0].0 < w[1].0), "drawn 递增");
+        assert_eq!(frames.last().unwrap().0, 6);
+        let full = r
+            .render_png(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        assert_eq!(final_png, full, "渐进终帧 == 整帧");
     }
 
     /// 测试用 Stroke 中性默认（除 id/geometry/style/z 外）。

@@ -522,3 +522,58 @@ async fn rest_sse_streams_stroke_delta_and_render_ready() {
     assert!(got_delta, "SSE 推送 stroke_delta");
     assert!(got_render, "SSE 推送 render_ready");
 }
+
+/// 审稿 P8.2：/crdt/merge 无状态合并服务——两 peer 并发编辑收敛。
+#[tokio::test]
+async fn rest_crdt_merge_converges() {
+    use base64::Engine;
+    use strocasso_types::*;
+    fn stroke(id: &str, x: f64) -> Stroke {
+        Stroke {
+            id: StrokeId::from(id),
+            geometry: Geometry {
+                kind: GeometryKind::Polyline,
+                control_points: vec![[x, 0.1], [x + 0.1, 0.8]],
+                closure: Closure::Open,
+            },
+            dynamics: Dynamics::default(),
+            brush: Brush::default(),
+            style: StrokeStyle::default(),
+            primitive: None,
+            detached: false,
+            semantic_candidates: vec![],
+            intent: StrokeIntent::default(),
+            economy_cost: EconomyCost::default(),
+            state: StrokeState::default(),
+            layer: "content".into(),
+            z: 0,
+            parent: None,
+            provenance: Provenance::default(),
+        }
+    }
+    let (base, _dir) = setup().await;
+    let client = reqwest::Client::new();
+    let a = strocasso_crdt::StrokeCrdt::new();
+    a.set_peer_id(1).unwrap();
+    let b = strocasso_crdt::StrokeCrdt::new();
+    b.set_peer_id(2).unwrap();
+    a.put_stroke(&stroke("base", 0.0)).unwrap();
+    b.import(&a.export_snapshot().unwrap()).unwrap();
+    a.put_stroke(&stroke("s_a", 0.2)).unwrap();
+    b.put_stroke(&stroke("s_b", 0.4)).unwrap();
+    let enc = |d: &strocasso_crdt::StrokeCrdt| {
+        base64::engine::general_purpose::STANDARD.encode(d.export_snapshot().unwrap())
+    };
+    let r: Value = client
+        .post(format!("{base}/crdt/merge"))
+        .json(&json!({"updates": [enc(&a), enc(&b)]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let strokes = r["strokes"].as_array().unwrap();
+    assert_eq!(strokes.len(), 3, "base + s_a + s_b 收敛: {r}");
+    assert!(r["snapshot_base64"].as_str().is_some());
+}

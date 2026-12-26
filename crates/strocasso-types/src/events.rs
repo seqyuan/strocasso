@@ -40,6 +40,14 @@ pub enum Event {
         mode: String,
         png_base64: String,
     },
+    /// 审稿 P8.1：渐进光栅部分帧（单 commit 内逐批，drawn/total）——看着它长。
+    RenderProgress {
+        commit: CommitId,
+        mode: String,
+        png_base64: String,
+        drawn: usize,
+        total: usize,
+    },
     GateRequired {
         request_id: RequestId,
         op: String,

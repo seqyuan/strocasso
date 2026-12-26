@@ -65,6 +65,7 @@ pub fn router(state: RestState) -> Router {
         .route("/gestures/cancel", post(gesture_cancel))
         .route("/render", post(render_job))
         .route("/commits", get(commits))
+        .route("/crdt/merge", post(crdt_merge))
         .route("/mutations", post(mutation_job))
         .route("/jobs/{id}", get(job_status))
         .route("/events", get(ws_events))
@@ -98,17 +99,48 @@ fn spawn_render_reactor(s: RestState) {
         loop {
             match rx.recv().await {
                 Ok(Event::Committed { commit, .. }) => {
-                    let png = {
-                        let mut k = s.kernel.lock().await;
-                        k.render_png(RenderMode::Draft).ok()
-                    };
-                    if let Some(bytes) = png {
-                        s.jobs.events.emit(Event::RenderReady {
-                            commit,
-                            mode: "draft".into(),
-                            png_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                        });
-                    }
+                    // 审稿 P8.1：每 commit spawn 渐进渲染（不阻 reactor 循环）。
+                    let s2 = s.clone();
+                    tokio::spawn(async move {
+                        let (scene, values) = {
+                            let mut k = s2.kernel.lock().await;
+                            let d = k.describe(Lod::Full, false);
+                            let values: std::collections::BTreeMap<ElementId, Rect> = d
+                                .elements
+                                .iter()
+                                .map(|e| {
+                                    let [x, y, w, h] = e.bbox_px;
+                                    (e.id.clone(), Rect { x, y, w, h })
+                                })
+                                .collect();
+                            (k.scene().clone(), values)
+                        };
+                        let bus = s2.jobs.events.clone();
+                        let c = commit.clone();
+                        let final_png = s2.renderer.render_progressive(
+                            &scene,
+                            &values,
+                            RenderMode::Draft,
+                            8,
+                            |drawn, total, bytes| {
+                                bus.emit(Event::RenderProgress {
+                                    commit: c.clone(),
+                                    mode: "draft".into(),
+                                    png_base64: base64::engine::general_purpose::STANDARD
+                                        .encode(bytes),
+                                    drawn,
+                                    total,
+                                });
+                            },
+                        );
+                        if let Ok(bytes) = final_png {
+                            bus.emit(Event::RenderReady {
+                                commit,
+                                mode: "draft".into(),
+                                png_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            });
+                        }
+                    });
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -372,6 +404,34 @@ fn default_mode() -> String {
 async fn commits(State(s): State<RestState>) -> impl IntoResponse {
     let k = s.kernel.lock().await;
     Json(json!({"commits": k.commit_log(), "head": k.head()}))
+}
+
+#[derive(Deserialize)]
+struct CrdtMergeBody {
+    /// 各 peer 的 Loro 快照/update（base64）。
+    updates: Vec<String>,
+}
+
+/// 审稿 P8.2：无状态 CRDT 合并服务——多 peer 并发编辑收敛为一致 stroke 集。
+/// 不持有权威状态（C-17）：收敛结果由客户端经 apply_ops 提交，commit DAG 仍唯一权威。
+async fn crdt_merge(Json(b): Json<CrdtMergeBody>) -> impl IntoResponse {
+    use base64::Engine;
+    let doc = strocasso_crdt::StrokeCrdt::new();
+    for u in &b.updates {
+        match base64::engine::general_purpose::STANDARD.decode(u) {
+            Ok(bytes) => {
+                if let Err(e) = doc.import(&bytes) {
+                    return Json(json!({"error": e.to_string()}));
+                }
+            }
+            Err(e) => return Json(json!({"error": format!("base64: {e}")})),
+        }
+    }
+    let snapshot = doc.export_snapshot().unwrap_or_default();
+    Json(json!({
+        "strokes": doc.strokes(),
+        "snapshot_base64": base64::engine::general_purpose::STANDARD.encode(snapshot),
+    }))
 }
 
 async fn render_job(State(s): State<RestState>, Json(b): Json<RenderBody>) -> impl IntoResponse {
