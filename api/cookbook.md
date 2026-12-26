@@ -120,6 +120,25 @@ agent 不再一次次拉整帧——订阅事件流，看着画布长：
 curl -N http://127.0.0.1:8080/events/sse   # 实时事件流（stroke_delta / render_ready / committed）
 ```
 
+### 渐进帧（审稿 P8.1）
+
+单 commit 内也「看着它长」：reactor 逐批绘制 stroke，推 `render_progress`（drawn/total 部分帧），
+末了 `render_ready` 整帧。12 笔 → 12 帧逐笔出现。max_frames 节流编码成本。
+
+### CRDT 并发合并（审稿 P8.2）
+
+多客户端并发编辑的收敛层（`strocasso-crdt`，Loro）：各 peer 持本地 LoroDoc，编辑产生 update，
+互导后确定性收敛（不同 stroke 都保留；同 stroke LWW 裁决）。无状态合并服务：
+
+```bash
+# 多 peer 快照（base64）→ 收敛 stroke 集
+curl -X POST http://127.0.0.1:8080/crdt/merge -H 'Content-Type: application/json' \
+  -d '{"updates":["<peer_a_snapshot_b64>","<peer_b_snapshot_b64>"]}'
+```
+
+**权威边界（C-17）**：CRDT 是合并引擎，不是内容权威。收敛结果经 `apply_ops` 提交，
+commit DAG 仍唯一权威。把 CRDT 提升为权威写路径（替代 flock 单写者，#9 终态）需 ADR 决策。
+
 ## 常见陷阱
 
 - 想画圆却手写 4 个控制点 → 用 `add_primitive`。
