@@ -2138,3 +2138,29 @@ fn p7_stroke_delta_event() {
         _ => panic!(),
     }
 }
+
+/// 审稿 P9：流式 diffusion 回写——进度帧 + C-18 内容层 only。
+#[test]
+fn p9_diffusion_stream_progress_and_content_only() {
+    let mut k = kernel();
+    add_main(&mut k);
+    let mut steps = Vec::new();
+    let outcome = k
+        .diffusion_writeback_stream(
+            &StubDiffusion,
+            &ElementId::from("el_main"),
+            "fill",
+            7,
+            &mut |p| steps.push((p.step, p.total)),
+        )
+        .unwrap();
+    assert_eq!(steps, vec![(1, 4), (2, 4), (3, 4), (4, 4)]);
+    let raster = k
+        .scene()
+        .elements
+        .get(&ElementId::from("el_main_raster"))
+        .unwrap();
+    assert_eq!(raster.payload["source"], "diffusion");
+    assert_eq!(raster.kind, ElementType::RasterLayer);
+    assert!(outcome.tx().is_some());
+}

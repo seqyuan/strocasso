@@ -48,6 +48,13 @@ pub enum Event {
         drawn: usize,
         total: usize,
     },
+    /// 审稿 P9：流式去噪进度帧（Track B diffusion，step/total）。
+    DiffusionProgress {
+        target: String,
+        step: usize,
+        total: usize,
+        png_base64: Option<String>,
+    },
     GateRequired {
         request_id: RequestId,
         op: String,

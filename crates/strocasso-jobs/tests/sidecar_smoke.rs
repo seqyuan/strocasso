@@ -92,3 +92,38 @@ print(json.dumps({"role_probs": {"back_contour": 0.5, "arm_contour": 0.5},
     let sc3 = SidecarCritic::new("python3", script(env_echo)).with_env("FAKE_ENV", "passed_v1");
     assert_eq!(sc3.recognize(&req()).unwrap().instrument, "passed_v1");
 }
+
+/// 审稿 P9：流式 diffusion sidecar（真实 diffusion.py stub，纯 stdlib）——逐帧进度 + artifact。
+#[test]
+fn p9_sidecar_diffusion_streams_progress_and_artifact() {
+    use strocasso_jobs::sidecar::SidecarDiffusion;
+    use strocasso_types::{DiffusionRequest, DiffusionWorker, Rect};
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sidecar/diffusion.py");
+    let sc = SidecarDiffusion::new("python3", script);
+    let mut frames = Vec::new();
+    let art = sc
+        .inpaint_stream(
+            DiffusionRequest {
+                region: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 64.0,
+                    h: 64.0,
+                },
+                prompt: "test".into(),
+                base_image_ref: None,
+                seed: 7,
+                structure_hint: None,
+            },
+            &mut |p| frames.push(p),
+        )
+        .unwrap();
+    assert_eq!(frames.len(), 4, "4 进度帧");
+    assert!(
+        frames.iter().all(|p| p.png_base64.is_some()),
+        "stub 帧携带 png"
+    );
+    assert_eq!(frames.last().unwrap().step, 4);
+    assert!(art.png_base64.is_some());
+    assert_eq!(art.metadata["worker"], "stub_stream_v1");
+}

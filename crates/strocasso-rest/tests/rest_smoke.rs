@@ -577,3 +577,80 @@ async fn rest_crdt_merge_converges() {
     assert_eq!(strokes.len(), 3, "base + s_a + s_b 收敛: {r}");
     assert!(r["snapshot_base64"].as_str().is_some());
 }
+
+/// 审稿 P9：/diffuse job 流式推 DiffusionProgress（SSE）+ 终态回写。
+#[tokio::test]
+async fn p9_diffuse_streams_progress() {
+    use futures_util::StreamExt;
+    let (base, _dir) = setup().await;
+    let client = reqwest::Client::new();
+    let r: Value = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor":"a","ops":[
+            {"op":"add_element","id":"el_a","role":"box","type":"shape",
+             "size":{"w":100,"h":100},"at":{"x":10,"y":10}}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "committed");
+    let resp = client
+        .get(format!("{base}/events/sse"))
+        .send()
+        .await
+        .unwrap();
+    let mut stream = resp.bytes_stream();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let j: Value = client
+        .post(format!("{base}/diffuse"))
+        .json(&json!({"target":"el_a","prompt":"fill","seed":7}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let jid = j["job_id"].as_str().unwrap().to_string();
+    let mut buf = String::new();
+    let mut progress = 0;
+    let mut done = false;
+    for _ in 0..100 {
+        tokio::select! {
+            chunk = stream.next() => {
+                if let Some(Ok(bytes)) = chunk {
+                    buf.push_str(&String::from_utf8_lossy(&bytes));
+                    while let Some(pos) = buf.find("\n\n") {
+                        let frame = buf[..pos].to_string();
+                        buf.drain(..pos + 2);
+                        for line in frame.lines() {
+                            if let Some(data) = line.strip_prefix("data: ") {
+                                if let Ok(e) = serde_json::from_str::<Value>(data) {
+                                    if e["event"] == "diffusion_progress" { progress += 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+        let s: Value = client
+            .get(format!("{base}/jobs/{jid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if s["job"]["status"] == "succeeded" {
+            done = true;
+        }
+        if done && progress >= 4 {
+            break;
+        }
+    }
+    assert!(progress >= 4, "diffusion 进度帧: {progress}");
+    assert!(done, "diffuse job 成功");
+}

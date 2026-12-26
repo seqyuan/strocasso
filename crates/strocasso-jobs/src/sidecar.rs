@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use strocasso_types::{CriticBackend, CriticRequest, Judgement, Recognition};
+use strocasso_types::{DiffusionArtifact, DiffusionProgress, DiffusionRequest, DiffusionWorker};
 
 pub struct SidecarCritic {
     pub python: PathBuf,
@@ -120,5 +121,117 @@ impl CriticBackend for SidecarCritic {
 
     fn version(&self) -> &str {
         "sidecar_v1"
+    }
+}
+
+/// 审稿 P9：流式 diffusion Python sidecar 适配器（Track B）。
+/// 协议：stdin 一个 DiffusionRequest JSON → stdout JSONL：
+///   {"type":"progress","step":k,"total":n,"png_base64":...} … {"type":"artifact",...}。
+/// 逐行读取即时回调进度（流式，非等终态）。真实 GPU 后端 env gated（STROCASSO_DIFFUSION=real）。
+pub struct SidecarDiffusion {
+    pub python: PathBuf,
+    pub script: PathBuf,
+    pub timeout: Duration,
+    pub env: BTreeMap<String, String>,
+}
+
+impl SidecarDiffusion {
+    pub fn new(python: impl Into<PathBuf>, script: impl Into<PathBuf>) -> Self {
+        Self {
+            python: python.into(),
+            script: script.into(),
+            timeout: Duration::from_secs(300),
+            env: BTreeMap::new(),
+        }
+    }
+    pub fn with_timeout(mut self, t: Duration) -> Self {
+        self.timeout = t;
+        self
+    }
+    pub fn with_env(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
+        self.env.insert(k.into(), v.into());
+        self
+    }
+}
+
+impl DiffusionWorker for SidecarDiffusion {
+    fn inpaint(&self, req: DiffusionRequest) -> Result<DiffusionArtifact, String> {
+        self.inpaint_stream(req, &mut |_| {})
+    }
+
+    fn inpaint_stream(
+        &self,
+        req: DiffusionRequest,
+        on_progress: &mut dyn FnMut(DiffusionProgress),
+    ) -> Result<DiffusionArtifact, String> {
+        use std::io::{BufRead, BufReader};
+        let mut child = Command::new(&self.python)
+            .arg(&self.script)
+            .arg("diffuse")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .envs(&self.env)
+            .spawn()
+            .map_err(|e| {
+                format!(
+                    "diffusion sidecar spawn failed ({}): {e}",
+                    self.python.display()
+                )
+            })?;
+        {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or("diffusion sidecar stdin unavailable")?;
+            let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+            stdin
+                .write_all(&body)
+                .map_err(|e| format!("diffusion sidecar stdin write: {e}"))?;
+        } // drop stdin → EOF
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("diffusion sidecar stdout unavailable")?;
+        let reader = BufReader::new(stdout);
+        let mut artifact: Option<DiffusionArtifact> = None;
+        for line in reader.lines() {
+            let line = line.map_err(|e| format!("diffusion sidecar read: {e}"))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let v: Value = serde_json::from_str(&line)
+                .map_err(|e| format!("diffusion sidecar bad JSON: {e}"))?;
+            match v.get("type").and_then(Value::as_str) {
+                Some("progress") => {
+                    let p: DiffusionProgress =
+                        serde_json::from_value(v).map_err(|e| format!("progress schema: {e}"))?;
+                    on_progress(p);
+                }
+                Some("artifact") => {
+                    artifact = Some(
+                        serde_json::from_value(v).map_err(|e| format!("artifact schema: {e}"))?,
+                    );
+                }
+                Some("error") => {
+                    return Err(format!(
+                        "diffusion sidecar: {}",
+                        v.get("error").cloned().unwrap_or(Value::Null)
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("diffusion sidecar wait: {e}"))?;
+        if !status.success() {
+            return Err(format!("diffusion sidecar exited {status}"));
+        }
+        artifact.ok_or_else(|| "diffusion sidecar: no artifact emitted".to_string())
+    }
+
+    fn version(&self) -> &str {
+        "sidecar_diffusion_v1"
     }
 }

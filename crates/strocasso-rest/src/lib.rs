@@ -66,6 +66,7 @@ pub fn router(state: RestState) -> Router {
         .route("/render", post(render_job))
         .route("/commits", get(commits))
         .route("/crdt/merge", post(crdt_merge))
+        .route("/diffuse", post(diffuse_job))
         .route("/mutations", post(mutation_job))
         .route("/jobs/{id}", get(job_status))
         .route("/events", get(ws_events))
@@ -398,6 +399,74 @@ struct RenderBody {
 }
 fn default_mode() -> String {
     "formal".into()
+}
+
+/// 审稿 P9：diffusion worker 工厂（env gated）。STROCASSO_DIFFUSION=sidecar/real →
+/// Python sidecar（real 后端由 python 侧 STROCASSO_DIFFUSION=real 选择）；缺省 StubDiffusion。
+fn diffusion_worker() -> Arc<dyn strocasso_types::DiffusionWorker> {
+    match std::env::var("STROCASSO_DIFFUSION").as_deref() {
+        Ok("sidecar") | Ok("real") => {
+            let python =
+                std::env::var("STROCASSO_SIDECAR_PYTHON").unwrap_or_else(|_| "python3".into());
+            let script = std::env::var("STROCASSO_DIFFUSION_SCRIPT")
+                .unwrap_or_else(|_| "sidecar/diffusion.py".into());
+            let mut sc = strocasso_jobs::sidecar::SidecarDiffusion::new(python, script);
+            if let Ok(hf) = std::env::var("HF_HOME") {
+                sc = sc.with_env("HF_HOME", hf);
+            }
+            Arc::new(sc)
+        }
+        _ => Arc::new(strocasso_types::StubDiffusion),
+    }
+}
+
+#[derive(Deserialize)]
+struct DiffuseBody {
+    target: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    seed: u64,
+}
+
+/// 审稿 P9：流式 diffusion job——逐 step 推 DiffusionProgress，终态 C-18 内容层回写。
+async fn diffuse_job(State(s): State<RestState>, Json(b): Json<DiffuseBody>) -> impl IntoResponse {
+    let jobs = s.jobs.clone();
+    let id = jobs
+        .spawn(JobKind::Diffusion, None, async move {
+            let s2 = s.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let worker = diffusion_worker();
+                let mut k = s2.kernel.blocking_lock();
+                let bus = s2.jobs.events.clone();
+                let target = b.target.clone();
+                k.diffusion_writeback_stream(
+                    worker.as_ref(),
+                    &ElementId::from(b.target.clone()),
+                    &b.prompt,
+                    b.seed,
+                    &mut |p| {
+                        bus.emit(Event::DiffusionProgress {
+                            target: target.clone(),
+                            step: p.step,
+                            total: p.total,
+                            png_base64: p.png_base64,
+                        });
+                    },
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            match res {
+                Ok(o) => Ok(json!({
+                    "validation": o.validation(),
+                    "result_commit": o.tx().and_then(|t| t.result_commit.clone()),
+                })),
+                Err(e) => Err(e.to_json().to_string()),
+            }
+        })
+        .await;
+    Json(json!({"job_id": id}))
 }
 
 /// 审稿 P6.4：commit 日志（回放时间轴）。

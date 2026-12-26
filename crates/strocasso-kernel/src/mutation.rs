@@ -109,6 +109,19 @@ impl Kernel {
         prompt: &str,
         seed: u64,
     ) -> Result<MutationOutcome, KernelError> {
+        self.diffusion_writeback_stream(worker, target, prompt, seed, &mut |_| {})
+    }
+
+    /// 审稿 P9：流式 diffusion 回写——逐步回调进度帧，终态内容层回写（C-18）。
+    /// measured/confidence 不入内容；source/artifact_ref/provenance/affected_regions 入内容层。
+    pub fn diffusion_writeback_stream(
+        &mut self,
+        worker: &dyn strocasso_types::DiffusionWorker,
+        target: &ElementId,
+        prompt: &str,
+        seed: u64,
+        on_progress: &mut dyn FnMut(strocasso_types::DiffusionProgress),
+    ) -> Result<MutationOutcome, KernelError> {
         let d = self.describe(strocasso_types::Lod::Full, false);
         let rect = d
             .elements
@@ -122,13 +135,16 @@ impl Kernel {
         let base = self.head();
         let closure = self.dependency_closure(std::slice::from_ref(target));
         let artifact = worker
-            .inpaint(strocasso_types::DiffusionRequest {
-                region: rect,
-                prompt: prompt.to_owned(),
-                base_image_ref: None,
-                seed,
-                structure_hint: None,
-            })
+            .inpaint_stream(
+                strocasso_types::DiffusionRequest {
+                    region: rect,
+                    prompt: prompt.to_owned(),
+                    base_image_ref: None,
+                    seed,
+                    structure_hint: None,
+                },
+                on_progress,
+            )
             .map_err(KernelError::Unsupported)?;
         let payload = serde_json::json!({
             "source": "diffusion",
