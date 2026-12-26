@@ -10,10 +10,10 @@
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use strocasso_types::{
-    geometry_metrics, ElementId, ElementState, ElementType, Rect, RenderBackend, RenderMode, Scene,
-    StrokeState,
+    geometry_metrics, Element, ElementId, ElementState, ElementType, GlyphSource, PathCmd, Rect,
+    RenderBackend, RenderMode, Scene, StrokeState,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
 
@@ -31,13 +31,21 @@ pub enum RenderError {
 
 pub struct HeadlessRenderer {
     cache: Mutex<BTreeMap<String, Vec<u8>>>,
+    glyphs: Option<Arc<dyn GlyphSource>>,
 }
 
 impl HeadlessRenderer {
     pub fn new() -> Self {
         Self {
             cache: Mutex::new(BTreeMap::new()),
+            glyphs: None,
         }
+    }
+
+    /// 注入字形源（审稿 P2.7a）；不注入则文本落回占位框（诚实降级）。
+    pub fn with_glyphs(mut self, glyphs: Arc<dyn GlyphSource>) -> Self {
+        self.glyphs = Some(glyphs);
+        self
     }
 
     fn cache_key(scene: &Scene, mode: RenderMode) -> String {
@@ -89,9 +97,9 @@ impl HeadlessRenderer {
             }
             RenderMode::Draft | RenderMode::Debug | RenderMode::Formal => {
                 if mode != RenderMode::Draft {
-                    self.draw_elements(&mut pm, scene, values, true);
+                    self.draw_elements(&mut pm, scene, values, true, mode);
                 }
-                self.draw_elements(&mut pm, scene, values, false);
+                self.draw_elements(&mut pm, scene, values, false, mode);
                 self.draw_strokes(&mut pm, scene, mode);
             }
         }
@@ -104,12 +112,23 @@ impl HeadlessRenderer {
         scene: &Scene,
         values: &BTreeMap<ElementId, Rect>,
         fill: bool,
+        mode: RenderMode,
     ) {
         for (id, el) in &scene.elements {
             if el.state == ElementState::Deprecated || el.kind == ElementType::Group {
                 continue;
             }
             let Some(r) = values.get(id) else { continue };
+            // 字形渲染（P2.7a）：Formal/Debug + 字形源；Draft/无源 → 占位框。
+            if el.kind == ElementType::Text
+                && matches!(mode, RenderMode::Formal | RenderMode::Debug)
+                && self.glyphs.is_some()
+            {
+                if fill {
+                    self.draw_text(pm, el, r);
+                }
+                continue;
+            }
             let Some(rect) = SkRect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
             else {
                 continue;
@@ -137,6 +156,90 @@ impl HeadlessRenderer {
                     ..Default::default()
                 };
                 pm.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
+            }
+        }
+    }
+
+    /// 字形渲染（审稿 P2.7a）：拉丁轮廓填充；CJK notdef → 1em 占位框（fallback_v1）。
+    /// 基线 = y + font_size（与 SVG 导出约定一致）；多行按行高推进。
+    fn draw_text(&self, pm: &mut Pixmap, el: &Element, r: &Rect) {
+        let Some(glyphs) = &self.glyphs else { return };
+        let text = el.payload.get("text").and_then(Value::as_str).unwrap_or("");
+        let fs = el
+            .style_resolved
+            .get("font_size")
+            .and_then(Value::as_f64)
+            .unwrap_or(12.0);
+        let color = parse_color(
+            el.style_resolved
+                .get("color")
+                .and_then(Value::as_str)
+                .unwrap_or("#141414"),
+        );
+        let lh = glyphs.line_height(fs);
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        for (li, line) in text.split('\n').enumerate() {
+            let baseline = r.y + fs + li as f64 * lh;
+            let mut pen = r.x;
+            for g in glyphs.glyph_outlines(line, fs) {
+                if g.notdef {
+                    if let Some(rect) = SkRect::from_xywh(
+                        pen as f32,
+                        (baseline - fs) as f32,
+                        g.advance as f32,
+                        fs as f32,
+                    ) {
+                        let mut pb = PathBuilder::new();
+                        pb.push_rect(rect);
+                        if let Some(path) = pb.finish() {
+                            let mut bp = Paint::default();
+                            bp.set_color(Color::from_rgba8(120, 120, 120, 255));
+                            let stroke = tiny_skia::Stroke {
+                                width: 1.0,
+                                ..Default::default()
+                            };
+                            pm.stroke_path(&path, &bp, &stroke, Transform::identity(), None);
+                        }
+                    }
+                } else if !g.cmds.is_empty() {
+                    let mut pb = PathBuilder::new();
+                    for cmd in &g.cmds {
+                        match *cmd {
+                            PathCmd::MoveTo(x, y) => {
+                                pb.move_to((pen + x) as f32, (baseline + y) as f32)
+                            }
+                            PathCmd::LineTo(x, y) => {
+                                pb.line_to((pen + x) as f32, (baseline + y) as f32)
+                            }
+                            PathCmd::QuadTo(x1, y1, x, y) => pb.quad_to(
+                                (pen + x1) as f32,
+                                (baseline + y1) as f32,
+                                (pen + x) as f32,
+                                (baseline + y) as f32,
+                            ),
+                            PathCmd::CubicTo(x1, y1, x2, y2, x, y) => pb.cubic_to(
+                                (pen + x1) as f32,
+                                (baseline + y1) as f32,
+                                (pen + x2) as f32,
+                                (baseline + y2) as f32,
+                                (pen + x) as f32,
+                                (baseline + y) as f32,
+                            ),
+                            PathCmd::Close => pb.close(),
+                        }
+                    }
+                    if let Some(path) = pb.finish() {
+                        pm.fill_path(
+                            &path,
+                            &paint,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                pen += g.advance;
             }
         }
     }
@@ -648,5 +751,109 @@ mod fill_tests {
         assert!(p.blue() > 200 && p.red() < 100, "closed fill blue: {p:?}");
         let svg = export_svg(&s, &BTreeMap::new()).unwrap();
         assert!(svg.contains("fill=\"#0000ff\""), "SVG closed fill");
+    }
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    use super::*;
+    use std::sync::Arc;
+    use strocasso_fonts::InterMetrics;
+    use strocasso_types::*;
+
+    fn text_scene() -> (Scene, BTreeMap<ElementId, Rect>) {
+        let mut s = tests::strocasso_kernel_test_scene();
+        let el = Element {
+            id: ElementId::from("t1"),
+            kind: ElementType::Text,
+            parent: None,
+            layer: "content".into(),
+            z: 0,
+            semantic_role: "label".into(),
+            role_description: None,
+            style_resolved: BTreeMap::from([("font_size".to_string(), json!(40.0))]),
+            theme_ref: None,
+            payload: json!({"text": "HI"}),
+            constraints: vec![],
+            state: ElementState::Resolved,
+            generated_from: None,
+            detached: false,
+            provenance: Provenance::default(),
+        };
+        s.elements.insert(el.id.clone(), el);
+        let values = BTreeMap::from([(
+            ElementId::from("t1"),
+            Rect {
+                x: 50.0,
+                y: 50.0,
+                w: 200.0,
+                h: 60.0,
+            },
+        )]);
+        (s, values)
+    }
+
+    fn dark_pixels(pm: &Pixmap) -> usize {
+        pm.pixels()
+            .iter()
+            .filter(|p| p.red() < 128 && p.green() < 128 && p.blue() < 128)
+            .count()
+    }
+
+    /// 内部区域（排除占位边框）：字形墨迹的真实判据。
+    fn interior_dark(pm: &Pixmap) -> usize {
+        let w = pm.width();
+        pm.pixels()
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                let x = *i as u32 % w;
+                let y = *i as u32 / w;
+                x > 55
+                    && x < 245
+                    && y > 55
+                    && y < 105
+                    && p.red() < 128
+                    && p.green() < 128
+                    && p.blue() < 128
+            })
+            .count()
+    }
+
+    /// 审稿 P2.7a：Formal 渲染真实字形（墨迹远超占位边框）；Draft/无源降级；确定性。
+    #[test]
+    fn formal_renders_latin_glyphs() {
+        let (s, v) = text_scene();
+        let with = HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new()));
+        let without = HeadlessRenderer::new();
+        let pm_g = with.pixmap(&s, &v, RenderMode::Formal).unwrap();
+        let pm_p = without.pixmap(&s, &v, RenderMode::Formal).unwrap();
+        assert!(
+            interior_dark(&pm_g) > 100,
+            "字形墨迹应在内部区域: {}",
+            interior_dark(&pm_g)
+        );
+        assert_eq!(interior_dark(&pm_p), 0, "无源只有占位边框");
+        let a = with.render_png(&s, &v, RenderMode::Formal).unwrap();
+        let b = with.render_png(&s, &v, RenderMode::Formal).unwrap();
+        assert_eq!(a, b, "字形渲染确定性（C-10）");
+        let pm_d = with.pixmap(&s, &v, RenderMode::Draft).unwrap();
+        assert_eq!(interior_dark(&pm_d), 0, "Draft 保持占位");
+        let _ = dark_pixels(&pm_g);
+    }
+
+    /// CJK：notdef 1em 占位框（灰边），诚实降级而非乱码。
+    #[test]
+    fn cjk_notdef_placeholder_honest() {
+        let (mut s, v) = text_scene();
+        s.elements.get_mut(&ElementId::from("t1")).unwrap().payload = json!({"text": "中文"});
+        let r = HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new()));
+        let pm = r.pixmap(&s, &v, RenderMode::Formal).unwrap();
+        let gray = pm
+            .pixels()
+            .iter()
+            .filter(|p| p.red() > 100 && p.red() < 160 && p.green() > 100 && p.green() < 160)
+            .count();
+        assert!(gray > 50, "notdef 占位框存在");
     }
 }

@@ -158,7 +158,9 @@ fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Kernel {
     );
     Kernel::load(store, Arc::new(InterMetrics::new()), evidence, gate)
         .expect("kernel load (run `strocasso init` first)")
-        .with_render(Arc::new(HeadlessRenderer::new()))
+        .with_render(Arc::new(
+            HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
+        ))
         .with_critic(critic_backend(store))
 }
 
@@ -290,7 +292,7 @@ fn main() {
                     (e.id.clone(), Rect { x, y, w, h })
                 })
                 .collect();
-            let renderer = HeadlessRenderer::new();
+            let renderer = HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new()));
             let bytes = renderer
                 .render_png(k.scene(), &values, mode_parse(&mode))
                 .unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
@@ -336,9 +338,9 @@ fn main() {
         Cmd::Serve => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             rt.block_on(async {
-                let render =
-                    Some(Arc::new(HeadlessRenderer::new())
-                        as Arc<dyn strocasso_types::RenderBackend>);
+                let render = Some(Arc::new(
+                    HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
+                ) as Arc<dyn strocasso_types::RenderBackend>);
                 let critic = Some(critic_backend(&cli.store));
                 if let Err(e) =
                     strocasso_mcp::serve_stdio_with_backends(cli.store, render, critic).await
@@ -360,7 +362,10 @@ fn main() {
                     gate,
                     jobs,
                     store: cli.store.clone(),
-                    renderer: std::sync::Arc::new(strocasso_render::HeadlessRenderer::new()),
+                    renderer: std::sync::Arc::new(
+                        strocasso_render::HeadlessRenderer::new()
+                            .with_glyphs(std::sync::Arc::new(InterMetrics::new())),
+                    ),
                 };
                 let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
                 eprintln!("canvas: http://{addr}/");

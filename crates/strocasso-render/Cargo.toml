@@ -18,4 +18,5 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
+strocasso-fonts = { path = "../strocasso-fonts" }
 strocasso-kernel = { path = "../strocasso-kernel" }

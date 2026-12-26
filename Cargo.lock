@@ -1839,6 +1839,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "strocasso-types",
  "ttf-parser",
 ]
 
@@ -1902,6 +1903,7 @@ name = "strocasso-render"
 version = "0.1.1"
 dependencies = [
  "serde_json",
+ "strocasso-fonts",
  "strocasso-kernel",
  "strocasso-types",
  "thiserror",

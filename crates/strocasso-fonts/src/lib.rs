@@ -80,7 +80,7 @@ impl InterMetrics {
         Self
     }
 
-    fn line_height(face: &ttf_parser::Face, font_size: f64) -> f64 {
+    fn face_line_height(face: &ttf_parser::Face, font_size: f64) -> f64 {
         let upem = f64::from(face.units_per_em());
         f64::from(face.ascender() - face.descender() + face.line_gap()) / upem * font_size
     }
@@ -129,7 +129,7 @@ impl FontMetrics for InterMetrics {
 
     fn measure(&self, text: &str, font_size: f64) -> TextSize {
         let face = ttf_parser::Face::parse(INTER_TTF, 0).expect("Inter parse");
-        let lh = Self::line_height(&face, font_size);
+        let lh = Self::face_line_height(&face, font_size);
         let mut max_w = 0.0f64;
         let mut n_lines = 0usize;
         for line in text.split('\n') {
@@ -153,6 +153,140 @@ impl FontMetrics for InterMetrics {
     }
 }
 
+// ---- 字形轮廓（审稿 P2.7a）：metrics → glyphs。Inter 已内嵌，渲染器经 types::GlyphSource 消费 ----
+
+use strocasso_types::{GlyphSource, PathCmd, PlacedGlyph};
+
+/// ttf-parser 轮廓收集：字体单位 → px，y 翻转（字体 y-up → 屏幕 y-down）。
+struct OutlineCollector {
+    scale: f64,
+    cmds: Vec<PathCmd>,
+}
+
+impl ttf_parser::OutlineBuilder for OutlineCollector {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.cmds.push(PathCmd::MoveTo(
+            f64::from(x) * self.scale,
+            -f64::from(y) * self.scale,
+        ));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.cmds.push(PathCmd::LineTo(
+            f64::from(x) * self.scale,
+            -f64::from(y) * self.scale,
+        ));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.cmds.push(PathCmd::QuadTo(
+            f64::from(x1) * self.scale,
+            -f64::from(y1) * self.scale,
+            f64::from(x) * self.scale,
+            -f64::from(y) * self.scale,
+        ));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.cmds.push(PathCmd::CubicTo(
+            f64::from(x1) * self.scale,
+            -f64::from(y1) * self.scale,
+            f64::from(x2) * self.scale,
+            -f64::from(y2) * self.scale,
+            f64::from(x) * self.scale,
+            -f64::from(y) * self.scale,
+        ));
+    }
+    fn close(&mut self) {
+        self.cmds.push(PathCmd::Close);
+    }
+}
+
+impl InterMetrics {
+    /// 覆盖段 shaping → 轮廓；未覆盖段逐字 1em notdef（fallback_v1，与度量约定一致）。
+    fn flush_glyph_run(
+        run: &str,
+        covered: bool,
+        face: &ttf_parser::Face,
+        scale: f64,
+        font_size: f64,
+        out: &mut Vec<PlacedGlyph>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        if !covered {
+            for _ in run.chars() {
+                out.push(PlacedGlyph {
+                    advance: font_size,
+                    notdef: true,
+                    cmds: vec![],
+                });
+            }
+            return;
+        }
+        let rb = rustybuzz::Face::from_slice(INTER_TTF, 0).expect("Inter face");
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(run);
+        let shaped = rustybuzz::shape(&rb, &[], buf);
+        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            if info.glyph_id == 0 {
+                out.push(PlacedGlyph {
+                    advance: font_size,
+                    notdef: true,
+                    cmds: vec![],
+                });
+                continue;
+            }
+            let mut coll = OutlineCollector {
+                scale,
+                cmds: vec![],
+            };
+            face.outline_glyph(ttf_parser::GlyphId(info.glyph_id as u16), &mut coll);
+            out.push(PlacedGlyph {
+                advance: f64::from(pos.x_advance) * scale,
+                notdef: false,
+                cmds: coll.cmds,
+            });
+        }
+    }
+}
+
+impl GlyphSource for InterMetrics {
+    fn glyph_outlines(&self, text: &str, font_size: f64) -> Vec<PlacedGlyph> {
+        let face = ttf_parser::Face::parse(INTER_TTF, 0).expect("Inter parse");
+        let scale = font_size / f64::from(face.units_per_em());
+        let mut out = Vec::new();
+        let mut run = String::new();
+        let mut run_covered = true;
+        for c in text.chars() {
+            let covered = face.glyph_index(c).is_some();
+            if run.is_empty() {
+                run_covered = covered;
+            }
+            if covered != run_covered {
+                Self::flush_glyph_run(&run, run_covered, &face, scale, font_size, &mut out);
+                run.clear();
+                run_covered = covered;
+            }
+            run.push(c);
+        }
+        Self::flush_glyph_run(&run, run_covered, &face, scale, font_size, &mut out);
+        out
+    }
+
+    fn line_height(&self, font_size: f64) -> f64 {
+        let face = ttf_parser::Face::parse(INTER_TTF, 0).expect("Inter parse");
+        Self::face_line_height(&face, font_size)
+    }
+}
+
+impl GlyphSource for StubMetrics {
+    fn glyph_outlines(&self, _text: &str, _font_size: f64) -> Vec<PlacedGlyph> {
+        vec![] // stub 无轮廓 → 渲染器落回占位框（诚实降级）
+    }
+    fn line_height(&self, font_size: f64) -> f64 {
+        1.2 * font_size
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +301,38 @@ mod tests {
         assert!((a.w - 6.2 * 12.0).abs() < 1e-9);
         assert!((a.h - 14.4).abs() < 1e-9);
         assert_eq!(m.version(), "metrics_stub_v1");
+    }
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    use super::*;
+
+    /// 审稿 P2.7a：拉丁轮廓实装；空格仅 advance；CJK notdef 1em（fallback_v1）；确定性。
+    #[test]
+    fn p27a_glyph_outlines_latin_and_cjk_fallback() {
+        let m = InterMetrics::new();
+        let g = m.glyph_outlines("A", 40.0);
+        assert_eq!(g.len(), 1);
+        assert!(g[0].advance > 0.0);
+        assert!(!g[0].cmds.is_empty(), "拉丁字形有轮廓");
+        assert!(!g[0].notdef);
+        assert_eq!(g, m.glyph_outlines("A", 40.0), "确定性（C-10）");
+
+        let sp = m.glyph_outlines(" ", 40.0);
+        assert!(sp[0].advance > 0.0 && sp[0].cmds.is_empty() && !sp[0].notdef);
+
+        let cjk = m.glyph_outlines("中文", 40.0);
+        assert_eq!(cjk.len(), 2);
+        assert!(cjk
+            .iter()
+            .all(|g| g.notdef && (g.advance - 40.0).abs() < 1e-9));
+
+        let mix = m.glyph_outlines("A中", 40.0);
+        assert_eq!(mix.len(), 2);
+        assert!(!mix[0].notdef && mix[1].notdef);
+
+        assert!(m.line_height(40.0) > 40.0);
+        assert!(StubMetrics.glyph_outlines("A", 40.0).is_empty());
     }
 }

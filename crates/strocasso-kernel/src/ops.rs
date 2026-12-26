@@ -125,6 +125,8 @@ pub enum Op {
     },
     /// 图元（审稿 P2.6）：内核展开为闭合 bezier（四段 cubic，kappa 近似）。
     /// circle 用 r；ellipse 用 rx/ry。coordinate_space 同 stroke ops（C-10）。
+    /// 语义注：归一化 r 在非标方画布上 px 呈椭圆（与所有归一化几何同语义）；
+    /// 要像素正圆用 coordinate_space:"px"。
     AddPrimitive {
         id: String,
         kind: PrimitiveKind,
