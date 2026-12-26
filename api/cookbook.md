@@ -139,6 +139,22 @@ curl -X POST http://127.0.0.1:8080/crdt/merge -H 'Content-Type: application/json
 **权威边界（C-17）**：CRDT 是合并引擎，不是内容权威。收敛结果经 `apply_ops` 提交，
 commit DAG 仍唯一权威。把 CRDT 提升为权威写路径（替代 flock 单写者，#9 终态）需 ADR 决策。
 
+### 流式扩散（审稿 P9，Track B）
+
+局部精修的去噪流：`POST /diffuse {target, prompt, seed}` 起 job，逐 step 推 `diffusion_progress`
+（step/total + png_base64），终态 C-18 内容层回写（source=diffusion 的 RasterLayer，measured 不入内容）。
+
+```bash
+curl -X POST http://127.0.0.1:8080/diffuse -H 'Content-Type: application/json' \
+  -d '{"target":"el_a","prompt":"...","seed":7}'   # → job_id；SSE 看 diffusion_progress 帧
+```
+
+后端（env gated，同 B0 critic 范式）：
+- 缺省 `StubDiffusion`（确定性进度步，无光栅）。
+- `STROCASSO_DIFFUSION=sidecar` → Python `sidecar/diffusion.py`（stub_stream_v1 纯 stdlib 渐进帧）。
+- `STROCASSO_DIFFUSION=real` → diffusers LCM/SDXL-Turbo img2img，callback 逐 step 解码 latent 推帧
+  （StreamDiffusion 式）。需 GPU/模型 + base_image_ref；`STROCASSO_DIFFUSION_MODEL`/`_STEPS` 可调。
+
 ## 常见陷阱
 
 - 想画圆却手写 4 个控制点 → 用 `add_primitive`。

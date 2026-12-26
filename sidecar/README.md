@@ -36,3 +36,23 @@ strocasso critique st_012 --seed 7
 
 固定权重 + 固定预处理 + CPU float32；instrument 串含模型 revision（`_commit_hash`）。
 跨平台位级一致不承诺——measured 重放 = 重算或按内容哈希取回（C-10）；judged 只取回。
+
+---
+
+# Track B 流式 diffusion sidecar（审稿 P9）
+
+`diffusion.py`：流式去噪。协议 = stdin 一个 `DiffusionRequest` JSON → stdout **JSONL**
+（`{"type":"progress",step,total,png_base64}` … `{"type":"artifact",...}`）。Rust 侧
+`SidecarDiffusion`（jobs）逐行读取即时回调进度。
+
+```bash
+python3 sidecar/diffusion.py diffuse < request.json   # 缺省 stub_stream_v1（纯 stdlib 渐进帧）
+STROCASSO_DIFFUSION=real python3 sidecar/diffusion.py diffuse < request.json  # diffusers LCM/SDXL-Turbo
+```
+
+- 缺省 stub：确定性 noise→target 渐进帧，无 GPU/模型，供管线验证。
+- `STROCASSO_DIFFUSION=real`：diffusers img2img + `callback_on_step_end` 逐 step 解码 latent 推帧
+  （StreamDiffusion 式）。需 GPU/模型 + `base_image_ref`；`STROCASSO_DIFFUSION_MODEL`（缺省 sdxl-turbo）、
+  `STROCASSO_DIFFUSION_STEPS`（缺省 4）可调。
+- CLI/REST：`STROCASSO_DIFFUSION=sidecar`（或 real）→ `SidecarDiffusion`；`POST /diffuse` 起 job，
+  SSE 推 `diffusion_progress`，终态 C-18 内容层回写。
