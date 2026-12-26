@@ -9,6 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fs2 = "0.4"
 strocasso-types = { path = "../strocasso-types" }
 strocasso-solver = { path = "../strocasso-solver" }
 strocasso-fonts = { path = "../strocasso-fonts" }

@@ -36,6 +36,8 @@ pub enum KernelError {
     RenderUnavailable,
     #[error("CAS conflict")]
     Cas,
+    #[error("store locked by another process (single-writer interim until rusqlite #9): {0}")]
+    StoreLocked(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
     #[error("solver: {0}")]
@@ -91,6 +93,10 @@ impl KernelError {
             Self::RenderUnavailable => serde_json::json!({
                 "error": "render_unavailable",
                 "repair_options": ["装配 RenderBackend 后重试；结构查询不受影响（C-03）"]
+            }),
+            Self::StoreLocked(path) => serde_json::json!({
+                "error": "store_locked", "store": path,
+                "repair_options": ["同一 store 单写者（过渡语义，open_questions #9）：经运行中服务的 REST/MCP 接口操作，或停止该服务后重试"]
             }),
             other => serde_json::json!({"error": other.to_string()}),
         }

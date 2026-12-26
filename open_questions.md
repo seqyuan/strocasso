@@ -12,7 +12,7 @@
 | 6 | 字体选择 | ✅ P3 实装：InterVariable.ttf 入库 + metrics_v1（ttf-parser/rustybuzz，ADR-0008）；StubMetrics 保留测试/回退；CJK 1em fallback 约定 | ✅ 已解决 |
 | 7 | 许可/仓库名 | MIT/Apache-2.0 已定；仓库名工作假设 seqyuan/strocasso（mkdocs.yml 已用），待用户确认后同步 Cargo.toml repository | 待确认 |
 | 8 | Go 备选 | 不推荐（确定性渲染栈/类型契约损失）；见 repo-engineering §1.5 | 已判定 |
-| 9 | 元数据存储 | rusqlite（head CAS/去重/审批）+ 内容寻址文件对象；A0 用 state.json | 已判定 |
+| 9 | 元数据存储 | rusqlite（head CAS/去重/审批）+ 内容寻址文件对象为终态；A0 用 state.json。**过渡已落地（v0.1.3）**：store 目录 advisory flock 单写者，第二进程 fail-fast（StoreLocked），drop 释放；跨进程 lost-update 关闭 | 已判定（过渡已实施） |
 | 10 | 契约测试骨架形态 | 行为测试先写为 `#[ignore]`（ADR-0004）；A0 已转绿 12，余 4（A2/A1a/A1b） | 进行中 |
 | 11 | canonical 浮点精度 | 定点 6 位小数（canonical_v1）；求解器内存 f64 | 已判定 |
 | 12 | scene_hash 覆盖范围 | 内容投影，不含 head/branch/索引元数据/存储引用 | 已判定 |

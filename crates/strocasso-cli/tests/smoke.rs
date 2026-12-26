@@ -334,3 +334,69 @@ fn init_canvas_flag_and_set_canvas_op() {
     let e = run(&bad, &["init", "--canvas", "0x900"]);
     assert!(e["error"].as_str().unwrap().contains("positive"));
 }
+
+#[test]
+fn serve_http_holds_store_lock_against_cli() {
+    use std::net::TcpStream;
+    use std::process::Child;
+    struct KillOnDrop(Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+    let store = tmp_store("lock");
+    run(&store, &["init"]);
+    let port = 10000u16 + (std::process::id() % 20000) as u16;
+    let _child = KillOnDrop(
+        bin()
+            .arg("--store")
+            .arg(&store)
+            .args(["serve-http", "--port", &port.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn serve-http"),
+    );
+    // 等服务就绪
+    let mut up = false;
+    for _ in 0..50 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            up = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(up, "serve-http 就绪");
+    // 服务持锁期间 CLI apply 拒绝（单写者过渡语义，结构化 JSON 非 panic）
+    let ops = store.join("ops_lock.json");
+    std::fs::write(
+        &ops,
+        serde_json::to_vec(&json!([{"op": "add_element", "id": "x", "role": "box",
+                                   "type": "shape", "size": {"w": 50, "h": 50}, "at": {"x": 10, "y": 10}}]))
+            .unwrap(),
+    )
+    .unwrap();
+    let r = run(
+        &store,
+        &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
+    );
+    assert_eq!(r["error"], "store_locked");
+    drop(_child);
+    // 等端口释放（锁随进程释放）后 CLI 恢复
+    let mut freed = false;
+    for _ in 0..50 {
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            freed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(freed, "服务停止");
+    let r2 = run(
+        &store,
+        &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
+    );
+    assert_eq!(r2["status"], "committed");
+}

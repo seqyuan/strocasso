@@ -157,7 +157,7 @@ fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Kernel {
             .expect("evidence store open"),
     );
     Kernel::load(store, Arc::new(InterMetrics::new()), evidence, gate)
-        .expect("kernel load (run `strocasso init` first)")
+        .unwrap_or_else(|e| fail(e.to_json()))
         .with_render(Arc::new(
             HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
         ))

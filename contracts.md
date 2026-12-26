@@ -95,6 +95,7 @@ UI 拖拽一次手势 = 一个 commit；拖拽期间预览非权威（WS 广播�
 
 ### C-09 单租户语义 `[T]`
 单租户 ≠ 单用户：一个信任域，多客户端、多 scene、可能多用户。不做跨租户隔离机器；`scene_id` 命名空间与认证钩子保留扩展。多客户端靠乐观并发 + 幂等 + 闸门。
+过渡期单写者（v0.1.3）：store 目录 advisory flock，第二进程 fail-fast；rusqlite 行级 CAS 为终态（open_questions #9）。
 - 强制：架构约束（无 tenant 字段/隔离层）；README/设计文档声明。
 
 ### C-15 导入/导出消毒 `[G]`

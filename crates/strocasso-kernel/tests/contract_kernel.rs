@@ -1735,3 +1735,46 @@ fn c11_primitive_expansion_and_detached() {
         assert!(matches!(r, Err(KernelError::Rejected { .. })));
     }
 }
+
+/// 审稿 P3.11 / open_questions #9：单写者过渡锁——第二进程 fail-fast，drop 释放。
+#[test]
+fn store_single_writer_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut k = kernel();
+    add_main(&mut k);
+    k.save(dir.path()).unwrap(); // 临时锁，save 后释放
+
+    let k2 = Kernel::load(
+        dir.path(),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        Arc::new(LocalGateStub::new()),
+    )
+    .unwrap(); // 持有进程级锁
+
+    // 第二个 load 拒绝
+    let r = Kernel::load(
+        dir.path(),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        Arc::new(LocalGateStub::new()),
+    );
+    assert!(matches!(r, Err(KernelError::StoreLocked(_))));
+    // 未 load 的 save 亦拒绝
+    let k3 = kernel();
+    assert!(matches!(
+        k3.save(dir.path()),
+        Err(KernelError::StoreLocked(_))
+    ));
+    // drop 释放 → 可再 load / save
+    drop(k2);
+    let k4 = Kernel::load(
+        dir.path(),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        Arc::new(LocalGateStub::new()),
+    )
+    .unwrap();
+    drop(k4);
+    k3.save(dir.path()).unwrap();
+}

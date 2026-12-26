@@ -90,6 +90,35 @@ pub struct Kernel {
     events: Arc<dyn EventSink>,
     gestures: BTreeMap<String, GestureSession>,
     gesture_counter: u64,
+    /// 单写者过渡锁（open_questions #9）：load 持有进程级；new 为 None。
+    store_lock: Option<StoreLock>,
+}
+
+/// 单写者过渡锁（审稿 P3.11 / open_questions #9）：store/lock 上的 advisory flock。
+/// load 持有至进程结束；未 load 的 save 临时持有。第二进程 fail-fast（StoreLocked）。
+/// 假设本地文件系统（flock 语义）；rusqlite 行级 CAS 为终态替代。
+pub struct StoreLock {
+    path: std::path::PathBuf,
+    _file: std::fs::File,
+}
+
+impl StoreLock {
+    fn acquire(dir: &std::path::Path) -> Result<Self, KernelError> {
+        use fs2::FileExt;
+        std::fs::create_dir_all(dir).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false) // 锁在 inode，内容无关；显式不截断
+            .write(true)
+            .open(dir.join("lock"))
+            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        file.try_lock_exclusive()
+            .map_err(|_| KernelError::StoreLocked(dir.display().to_string()))?;
+        Ok(Self {
+            path: dir.to_path_buf(),
+            _file: file,
+        })
+    }
 }
 
 /// C-16：手势会话。预览非权威；end 时单个 commit。
@@ -134,6 +163,7 @@ impl Kernel {
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,
+            store_lock: None,
         };
         k.scene.head = Some(head);
         k
@@ -924,6 +954,11 @@ impl Kernel {
 
     /// A0 持久化：state.json（原子写：tmp+rename）。A2 换 rusqlite + 内容寻址对象。
     pub fn save(&self, dir: &std::path::Path) -> Result<(), KernelError> {
+        // 已持有同目录锁（load）则复用；否则临时持有至 save 结束。
+        let _transient = match &self.store_lock {
+            Some(l) if l.path == dir => None,
+            _ => Some(StoreLock::acquire(dir)?),
+        };
         #[derive(Serialize, Deserialize)]
         struct Persisted {
             scene: Scene,
@@ -972,6 +1007,8 @@ impl Kernel {
             values: BTreeMap<ElementId, Rect>,
             expansions: BTreeMap<ElementId, chart::ExpansionRec>,
         }
+        // 先锁后读：避免读后锁前被另一写者覆盖（lost update）。
+        let lock = StoreLock::acquire(dir)?;
         let bytes = std::fs::read(dir.join("state.json"))
             .map_err(|e| KernelError::Unsupported(e.to_string()))?;
         let p: Persisted =
@@ -1000,6 +1037,7 @@ impl Kernel {
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,
+            store_lock: Some(lock),
         };
         // 跨进程稳定性：以持久化的上次解为 stay 基准重建。
         k.last_outcome = k
