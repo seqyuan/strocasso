@@ -236,4 +236,11 @@ jobs:
             existing="$(gh release view "$TAG" --json body --jq .body)"
             printf -v note '%s\n\n---\n**Platform note:** macOS binaries not included in this release (GitHub-hosted macOS runner unavailable at build time):\n%b\nFollow-up release will add them.' "$existing" "$missing"
             gh release edit "$TAG" --notes "$note"
+          else
+            # 幂等重跑：平台补齐后清除旧缺失注记（softprops 保留旧 body）。
+            existing="$(gh release view "$TAG" --json body --jq .body)"
+            clean="$(printf '%s' "$existing" | perl -0pe 's/\n*---\n\*\*Platform note:\*\*.*?Follow-up release will add them\.//s')"
+            if [ "$clean" != "$existing" ]; then
+              gh release edit "$TAG" --notes "$clean"
+            fi
           fi
