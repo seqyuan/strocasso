@@ -12,7 +12,7 @@ cargo build -p strocasso-cli  # → target/debug/strocasso
 | 命令 | 说明 |
 |---|---|
 | `strocasso [--store DIR] init [--id s_001]` | 初始化空场景（画布 1200×800） |
-| `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent]` | 批量事务；ops 为 JSON 数组文件；成功打印 TxResult，失败打印结构化错误（exit 1） |
+| `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent] [--preview]` | 事务；ops 为 JSON 数组文件；成功打印 TxResult（`--preview` 附 preview_png_base64），失败打印结构化错误（exit 1）。**遇 store_locked 自动转发运行中的 serve-http**（审稿 P5.5） |
 | `strocasso describe [--lod relations\|regions\|full] [--include-computed]` | 结构化描述（Kernel 单源，C-03） |
 | `strocasso render [--mode formal\|draft\|line_only\|underdrawing\|debug] --out FILE.png` | headless 渲染 |
 | `strocasso critique TARGET [--loop inner\|outer] [--questions Q1,Q2] [--seed N] [--roles R1,R2]` | B0 Critic 测量（C-07：不提交、不移动 head、state.json 不重写；证据落 `evidence/`） |
@@ -34,6 +34,31 @@ strocasso --store $S apply --ops main.json --actor llm_actor
 strocasso --store $S describe --lod relations
 strocasso --store $S render --mode formal --out out.png
 ```
+
+## 遇锁转发（审稿 P5.5）
+
+单写者不变量保留（C-09）：写者是常驻 `serve-http`，CLI 退化为薄客户端。
+`serve-http` 启动时写 `store/endpoint.json`（url + pid）；CLI 的
+apply/describe/render/info/critique/gate 遇 `store_locked` 时读 endpoint、
+GET /scene_info 验活后转发 REST（render 经 job 轮询落盘）。无服务或 endpoint
+失效 → 落回 `store_locked` 结构化错误。于是「画布开着」与「agent 用 CLI」不再二选一。
+
+```bash
+strocasso --store $S serve-http --port 8080 &   # 写者常驻，画布实时成像
+strocasso --store $S apply --ops step1.json --preview   # 遇锁自动转发，回显画面
+strocasso --store $S render --out step1.png             # 同样转发
+```
+
+## 小步作画回路（设计目的）
+
+核心回路 = 小步提交 → 看见 → 评价 → 修正。接口把它变成阻力最小路径：
+
+1. 每次 8–20 个 op 一小步提交（MCP `apply_ops` 缺省 `preview:true` 回显画面）。
+2. 看画面：MCP `query{kind:render}` 或 `preview_png_base64`；结构推理用 `describe`（笔触含 bbox/color/width/closed/n_ctrl/z）。
+3. 评价：`critique`（内环）/ `request_critique`（外环 job）。
+4. 修正后再提交。画布逐 commit 实时成像（draft→formal），人看着长出来。
+
+笔触隐藏规则与示例见 **api/cookbook.md**。
 
 ## B0 Critic 仪器（ADR-0006）
 

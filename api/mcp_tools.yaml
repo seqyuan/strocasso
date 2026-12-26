@@ -9,8 +9,10 @@ server: strocasso serve --store <dir>
 tools:
   - name: apply_ops
     description: >
-      Atomic batch transaction. Returns tx result (diff + solver_facts + warnings + hints)
-      or structured rejection with repair_options. retry-on-stale (not rebase).
+      Atomic transaction. Prefer small incremental commits (8-20 ops), then look at the
+      returned preview_png_base64 (or query render) before continuing. Returns tx result
+      (diff + solver_facts + warnings + hints + preview) or structured rejection with
+      repair_options. retry-on-stale (not rebase).
     inputSchema:
       type: object
       required: [actor, ops]
@@ -25,6 +27,10 @@ tools:
           type: boolean
           default: false
           description: "构造幂等键 (actor, scene, ops_hash)；同键同 ops 返原结果 + current_head（C-06）"
+        preview:
+          type: boolean
+          default: true
+          description: "提交后回显画面（preview_png_base64，审稿 P5.3）；渲染失败不阻断提交"
 
   - name: query
     description: Structural queries never block on render/evidence (C-03).
@@ -53,7 +59,8 @@ tools:
             request_critique: {target, loop? (缺省 outer), questions?, seed?, roles?, actor?}
               → {job_id, poll}（外环 VLM 异步，JobKind::critique）;
             job: {id} → {job, result}（轮询至 succeeded）;
-            render/propose_strokes: not_available_in_A0（render 走 CLI；propose_strokes 在 B1）
+            render{mode?}: → {png_base64, mime, mode, canvas}（A0 已开放，审稿 P5.3，agent 的眼睛）;
+            propose_strokes: not_available_in_A0（B1）
 
   - name: branch_op
     description: "branch / rollback / adopt (gated) / diff"
@@ -102,9 +109,16 @@ $defs:
         type: string
         enum: [add_element, remove_element, set_constraint, remove_constraint, anchor,
                resize, move, set_style, set_semantic_role, placeholder, set_mode,
-               freeze, set_stroke_geometry, set_payload, ungroup, group]
+               freeze, set_stroke_geometry, set_stroke_style, set_payload, ungroup, group,
+               add_stroke, add_primitive, set_primitive, set_canvas]
     description: >
       op 联合（serde tag="op"）。add_element: {id?, role, type?, parent?, layer?, size?, at?,
       text?, fit_content?, style?, payload?}; set_constraint: {id?, subject, type, object?,
-      params?, priority?}; move: {id, dx?, dy?}; resize: {id, w?, h?}; ...
+      params?, priority?}; move: {id, dx?, dy?}; resize: {id, w?, h?};
+      add_stroke: {stroke:{id, geometry:{type:bezier|polyline, control_points, closure}, style?, z?,
+      semantic_candidates?, parent?}, coordinate_space?:normalized|px};
+      add_primitive: {id, kind:circle|ellipse, center, r?|rx?+ry?, coordinate_space?, style?};
+      set_stroke_style: {id, color?, width?, fill?, cap?, join?}（fill/cap/join 双层 Option：缺省不动、null 重置）;
+      set_canvas: {w, h}。
       绝对坐标（at/absolute）为中性逃生舱，标记 absolute_override。
+      隐藏规则见 api/cookbook.md（bezier 控制点=1+3k、闭合即填充、绘制顺序=(z,id)、px 需 coordinate_space）。

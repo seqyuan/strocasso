@@ -1,0 +1,86 @@
+# Strocasso 作画 Cookbook
+
+面向 agent 的笔触作画指南。A0 的 `add_stroke` 是中性逃生舱（B1 换 `propose_strokes`），
+但足以画完整幅画。本文把此前只能从源码凑出的隐藏规则写明，并给出小步回路示例。
+
+## 隐藏规则（务必先读）
+
+1. **bezier 控制点 = 1 + 3k**：`geometry.type:"bezier"` 时，首点为起点，其后每 3 点一段
+   cubic（c1,c2,end）。**多余的非 3 倍数尾点被静默画成直线**——要么凑齐 1+3k，要么用
+   `polyline`。圆/椭圆别手写 cubic，用 `add_primitive`（内核四段 kappa 近似展开）。
+2. **闭合即填充**：`geometry.closure:"closed"` 的路径先填后描。填充色由 `style.fill` 决定
+   （见下）；开放路径只描边。
+3. **fill 与描边色分离**（审稿 P5.1）：`style.color` 恒为描边色；`style.fill`：
+   - 缺省（不写）= 闭合时沿用 `color` 填充（旧行为）；
+   - `"none"` = 只描边不填充（轮廓线）；
+   - `"#RRGGBB"` = 独立填充色。
+   **轮廓技法不再需要画两层**：一条闭合 stroke 设 `fill` + 粗 `width` 即得「填充+描边」。
+   纯管道（脖子/腿）用开放 polyline + `cap:"round"`。
+4. **绘制顺序 = (z, id)**（审稿 P5.1）：`z` 大者后画（覆盖）；同 z 按 id 字典序。
+   控制前后遮挡用 `z`，**不要靠 id 命名排序**。元素与笔触各自按 (z,id)；笔触整体画在元素之上。
+5. **px 坐标要声明**：`control_points` 默认归一化 [0,1]。像素坐标须带
+   `coordinate_space:"px"`（op 层换算为归一化存储，C-10）。域校验出血容忍 ±0.5；
+   把 px 当归一化提交会被拒绝并提示改用 px。
+6. **线帽/连接**：`style.cap: butt|round|square`（缺省 butt）、`style.join: miter|round|bevel`
+   （缺省 miter）。圆头管道用 `cap:"round"`。
+7. **颜色白名单**：仅 `#RRGGBB`（C-15）；非法值渲染兜底灰、op 层拒绝。
+
+## 样式与语义字段
+
+```jsonc
+{"op":"add_stroke","coordinate_space":"px","stroke":{
+  "id":"body",
+  "geometry":{"type":"bezier","control_points":[/* 1+3k 个 [x,y] */],"closure":"closed"},
+  "style":{"color":"#141414","width":3,"fill":"#ffffff","cap":"round","join":"round"},
+  "z":10,
+  "parent":"el_pelican",                       // 可选：挂到元素
+  "semantic_candidates":[{"role":"body","plausibility":0.9}]  // 可选：声明语义候选
+}}
+```
+
+`describe`（lod=regions/full）现返回每条笔触的 `bbox_norm/color/width/fill/closed/n_ctrl/z/parent/layer`
+（审稿 P5.2）——不看图也能推理结构。`set_stroke_style` 部分更新：缺省字段不动，
+`fill/cap/join` 传 `null` 重置为旧行为。
+
+## 小步回路（推荐做法）
+
+不要写完整个文件一次提交。每次 8–20 op 一小步，提交后看画面再继续：
+
+```bash
+S=.strocasso
+strocasso --store $S init --canvas 1000x1000
+strocasso --store $S serve-http --port 8080 &        # 画布实时成像，人看着长出来
+
+# 第 1 步：身体 + 头（闭合填充，一条搞定轮廓）
+cat > step1.json <<'JSON'
+[{"op":"add_stroke","coordinate_space":"px","stroke":{"id":"p010_body","z":10,
+   "geometry":{"type":"bezier","closure":"closed","control_points":[
+     [500,300],[650,300],[700,450],[650,600],[500,650],[350,600],[300,450],[350,300],[500,300]]},
+   "style":{"color":"#141414","width":4,"fill":"#ffffff"}}}]
+JSON
+strocasso --store $S apply --ops step1.json --preview   # 回显画面；遇锁自动转发
+
+# 第 2 步：轮子（图元，别手写圆）
+cat > step2.json <<'JSON'
+[{"op":"add_primitive","id":"p020_wheel_rear","kind":"circle","coordinate_space":"px",
+   "center":[300,800],"r":90,"z":5,"style":{"color":"#141414","width":5,"fill":"none"}},
+ {"op":"add_primitive","id":"p021_wheel_front","kind":"circle","coordinate_space":"px",
+   "center":[700,800],"r":90,"z":5,"style":{"color":"#141414","width":5,"fill":"none"}}]
+JSON
+strocasso --store $S apply --ops step2.json --preview
+
+# 看结构 / 评价 / 修正
+strocasso --store $S describe --lod full
+strocasso --store $S critique p010_body --loop inner
+```
+
+MCP 等价：`apply_ops{ops, preview:true}` → 读 `preview_png_base64` → `query{kind:render}` →
+`query{kind:critique}` → 下一步。画布经 WS 逐 commit 成像，无需重启服务。
+
+## 常见陷阱
+
+- 想画圆却手写 4 个控制点 → 用 `add_primitive`。
+- 轮廓画两层（黑粗+彩细）→ 现在一条 `fill`+`width` 即可，ops 减半。
+- 靠 id 命名控制遮挡 → 用 `z`。
+- 一次提交上百 op 才看画面 → 小步提交，每步回显。
+- px 坐标忘带 `coordinate_space:"px"` → 被域校验拒绝（按提示重提）。
