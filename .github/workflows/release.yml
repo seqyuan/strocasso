@@ -206,6 +206,8 @@ jobs:
         if: needs.gate.outputs.skip_reason != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          # release job 无 checkout：gh 无 git remote 上下文，须显式指定仓库。
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           SKIP_REASON: ${{ needs.gate.outputs.skip_reason }}
         run: |
@@ -220,6 +222,7 @@ jobs:
       - name: Note missing optional platforms in release notes
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
