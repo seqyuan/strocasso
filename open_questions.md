@@ -19,4 +19,4 @@
 | 13 | A0.5 鲁棒性 | k=1 首轮已通过（裕度大）；k=3 多数表决 + 跨模型复现为可选后续 | 开放 |
 | 14 | E4 欠约束修复引导 | repair_options 增加"弱优先级补自由度"提示（A0.5 失败模式分析） | 开放（A1a 顺带） |
 | 15 | Release Linux glibc 兼容 | 根治已实施：x86_64-unknown-linux-musl 静态目标（零 C 依赖）；本机 static-pie 验证通过，glibc 2.28 可跑；CI 矩阵已加，待 v0.1.1 发布。注：审稿 P5.5 后 reqwest 亦为 CLI 运行时依赖（blocking、default-features=false、无 TLS，纯 Rust），musl 静态不受影响 | 已解决（待发布） |
-| 16 | 笔触语义接入 solver + critic 默认接线 | 下一批：Stroke.parent/z/semantic_candidates 字段已存在（P5 已接渲染排序与 describe 摘要），待约束以 stroke 锚点为 subject（轮心=后叉端点类声明）+ group/role 寻址；critic sidecar 自动探测（缺省 stub 显式标注）。回放时间轴（commit log 滑块）同批 | 开放（P5 后续） |
+| 16 | 笔触语义接入 solver + critic 默认接线 | **P6 已落**：P6.1 stroke 以平移自由度接入 solver（coincide 锚点约束「轮心=后叉端点」+ relative_to/absolute/align，anchor 接 stroke，economy 平移不变，C-13 稳定，describe constraint_status）；P6.3 critic sidecar 自动探测（配置 python+脚本在→sidecar，否则 stub 仪器串显式标注）；P6.4 回放（/commits + render-at-commit + 画布时间轴滑块）。**余 P6.2**：group/role 寻址（describe/critique/freeze 按部件聚合） | 进行中（P6.2 余） |

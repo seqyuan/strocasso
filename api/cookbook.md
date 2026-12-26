@@ -77,6 +77,31 @@ strocasso --store $S critique p010_body --loop inner
 MCP 等价：`apply_ops{ops, preview:true}` → 读 `preview_png_base64` → `query{kind:render}` →
 `query{kind:critique}` → 下一步。画布经 WS 逐 commit 成像，无需重启服务。
 
+## 约束：让构图可操控（审稿 P6.1）
+
+stroke 以**刚性平移自由度**接入求解器。锚点（`center`/`first`/`last`/`tl`/`tr`/`bl`/`br`）
+= 基准位置 + 平移。用声明代替手算坐标：
+
+```jsonc
+// 轮心 = 后叉端点：先锚定参考 stroke（fork），再让 wheel 附上去
+{"op":"anchor","id":"fork"}
+{"op":"set_constraint","id":"c_attach","subject":"wheel","type":"coincide",
+ "object":"fork","params":{"subject_anchor":"center","object_anchor":"last"},"priority":"required"}
+```
+
+- `coincide`：subject_anchor + (dx,dy) = object_anchor。subject/object 可为元素或 stroke。
+- stroke subject 亦支持 `relative_to`/`absolute`(x/y)/`align_left`/`align_top`（bbox 平移）。
+- 表达式可引用锚点：`"dx": "fork.last_x - wheel.center_x"`、`"x": "el_a.center_x"`。
+- **锚定参考**：`anchor` 对 stroke 提升平移 stay 为 strong（固定参考）；未锚定者弱 stay。
+  两个自由 stroke 间的 required coincide 会按 stay 强度分配位移——锚定你要固定的那个。
+- 平移不改变 economy（弧长/曲率/控制点数不变）；未触碰 stroke 不动（C-13）。
+- `describe` 返回每条 stroke 的 `constraint_status`；`solver_facts.moved_by_solver` 含被动移动 stroke。
+
+## 回放（审稿 P6.4）
+
+commit 序列就是手稿。REST `GET /commits` 返回历史；`POST /render {commit}` 渲染任意历史 commit。
+画布侧栏有**回放时间轴**滑块：拖动逐 commit 重绘，「回到最新」恢复实时成像。
+
 ## 常见陷阱
 
 - 想画圆却手写 4 个控制点 → 用 `add_primitive`。
@@ -84,3 +109,5 @@ MCP 等价：`apply_ops{ops, preview:true}` → 读 `preview_png_base64` → `qu
 - 靠 id 命名控制遮挡 → 用 `z`。
 - 一次提交上百 op 才看画面 → 小步提交，每步回显。
 - px 坐标忘带 `coordinate_space:"px"` → 被域校验拒绝（按提示重提）。
+- 手算坐标对齐部件 → 用 `coincide`/`relative_to` 约束 + 锚定参考 stroke。
+- 两个自由 stroke 间 coincide 发现各动一半 → 锚定你要固定的参考 stroke。

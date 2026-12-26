@@ -114,7 +114,8 @@ $defs:
     description: >
       op 联合（serde tag="op"）。add_element: {id?, role, type?, parent?, layer?, size?, at?,
       text?, fit_content?, style?, payload?}; set_constraint: {id?, subject, type, object?,
-      params?, priority?}; move: {id, dx?, dy?}; resize: {id, w?, h?};
+      params?, priority?}（type 含 coincide：subject_anchor/object_anchor∈center/first/last/tl/tr/bl/br，
+      subject/object 可为元素或 stroke；stroke subject 亦支持 relative_to/absolute/align_left/align_top）; move: {id, dx?, dy?}; resize: {id, w?, h?};
       add_stroke: {stroke:{id, geometry:{type:bezier|polyline, control_points, closure}, style?, z?,
       semantic_candidates?, parent?}, coordinate_space?:normalized|px};
       add_primitive: {id, kind:circle|ellipse, center, r?|rx?+ry?, coordinate_space?, style?};
