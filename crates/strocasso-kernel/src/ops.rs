@@ -160,8 +160,15 @@ pub enum Op {
         coordinate_space: CoordinateSpace,
         #[serde(default)]
         style: Option<StrokeStyle>,
+        /// 审稿 P6.5：分层/归属（与 add_stroke 同权；缺省 z=0/content/无 parent）。
+        #[serde(default)]
+        z: Option<i64>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        layer: Option<String>,
     },
-    /// 图元规格部分更新 + 再生成（C-11）；detached 后拒绝，须直接编辑几何。
+    /// 图元规格部分更新 + 再生成（C-11）；detached 后拒绝几何编辑，z 仍可改。
     SetPrimitive {
         id: String,
         #[serde(default)]
@@ -174,6 +181,9 @@ pub enum Op {
         ry: Option<f64>,
         #[serde(default)]
         coordinate_space: CoordinateSpace,
+        /// 审稿 P6.5：z 分层（z-only 更新即使 detached 也允许）。
+        #[serde(default)]
+        z: Option<i64>,
     },
     /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
     /// B1 换 add_stroke(candidate_id) 流。
@@ -938,6 +948,9 @@ pub fn execute(
                 ry,
                 coordinate_space,
                 style,
+                z,
+                parent,
+                layer,
             } => {
                 if scene.strokes.contains_key(&StrokeId::from(id.clone())) {
                     return Err(reject(
@@ -997,9 +1010,9 @@ pub fn execute(
                     intent: StrokeIntent::default(),
                     economy_cost,
                     state: StrokeState::default(),
-                    layer: "content".into(),
-                    z: 0,
-                    parent: None,
+                    layer: layer.clone().unwrap_or_else(|| "content".into()),
+                    z: z.unwrap_or(0),
+                    parent: parent.clone().map(ElementId::from),
                     provenance: Provenance {
                         actor: ctx.actor.into(),
                         ..Default::default()
@@ -1019,48 +1032,56 @@ pub fn execute(
                 rx,
                 ry,
                 coordinate_space,
+                z,
             } => {
                 let st = scene
                     .strokes
                     .get_mut(&StrokeId::from(id.clone()))
                     .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
-                let mut spec = st.primitive.ok_or_else(|| {
-                    reject(
-                        format!("{id} is not a primitive"),
-                        vec![json!({"op": "set_stroke_geometry", "id": id})],
-                    )
-                })?;
-                if st.detached {
-                    return Err(reject(
-                        format!("{id} detached (C-11): edit geometry directly"),
-                        vec![json!({"op": "set_stroke_geometry", "id": id})],
-                    ));
+                // 审稿 P6.5：z 分层更新（即使 detached 也允许——分层非几何编辑）。
+                if let Some(zv) = z {
+                    st.z = *zv;
                 }
-                let (dw, dh) = space_divisors(*coordinate_space, &scene.canvas)?;
-                if let Some(c) = center {
-                    spec.cx = c[0] / dw;
-                    spec.cy = c[1] / dh;
-                }
-                match spec.kind {
-                    PrimitiveKind::Circle => {
-                        if let Some(r) = r {
-                            spec.rx = *r / dw;
-                            spec.ry = *r / dh;
+                let has_geom = center.is_some() || r.is_some() || rx.is_some() || ry.is_some();
+                if has_geom {
+                    let mut spec = st.primitive.ok_or_else(|| {
+                        reject(
+                            format!("{id} is not a primitive"),
+                            vec![json!({"op": "set_stroke_geometry", "id": id})],
+                        )
+                    })?;
+                    if st.detached {
+                        return Err(reject(
+                            format!("{id} detached (C-11): edit geometry directly"),
+                            vec![json!({"op": "set_stroke_geometry", "id": id})],
+                        ));
+                    }
+                    let (dw, dh) = space_divisors(*coordinate_space, &scene.canvas)?;
+                    if let Some(c) = center {
+                        spec.cx = c[0] / dw;
+                        spec.cy = c[1] / dh;
+                    }
+                    match spec.kind {
+                        PrimitiveKind::Circle => {
+                            if let Some(r) = r {
+                                spec.rx = *r / dw;
+                                spec.ry = *r / dh;
+                            }
+                        }
+                        PrimitiveKind::Ellipse => {
+                            if let Some(v) = rx {
+                                spec.rx = *v / dw;
+                            }
+                            if let Some(v) = ry {
+                                spec.ry = *v / dh;
+                            }
                         }
                     }
-                    PrimitiveKind::Ellipse => {
-                        if let Some(v) = rx {
-                            spec.rx = *v / dw;
-                        }
-                        if let Some(v) = ry {
-                            spec.ry = *v / dh;
-                        }
-                    }
+                    validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
+                    st.geometry.control_points = primitive_points(&spec);
+                    st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
+                    st.primitive = Some(spec);
                 }
-                validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
-                st.geometry.control_points = primitive_points(&spec);
-                st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
-                st.primitive = Some(spec);
                 fx.touched.insert(ElementId::from(id.clone()));
             }
             Op::SetPayload { id, payload } => {

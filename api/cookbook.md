@@ -7,7 +7,8 @@
 
 1. **bezier 控制点 = 1 + 3k**：`geometry.type:"bezier"` 时，首点为起点，其后每 3 点一段
    cubic（c1,c2,end）。**多余的非 3 倍数尾点被静默画成直线**——要么凑齐 1+3k，要么用
-   `polyline`。圆/椭圆别手写 cubic，用 `add_primitive`（内核四段 kappa 近似展开）。
+   `polyline`。圆/椭圆别手写 cubic，用 `add_primitive`（内核四段 kappa 近似展开）；
+   `add_primitive` 支持 `z`/`parent`/`layer`（审稿 P6.5），与 `add_stroke` 同权分层，不再沉底。
 2. **闭合即填充**：`geometry.closure:"closed"` 的路径先填后描。填充色由 `style.fill` 决定
    （见下）；开放路径只描边。
 3. **fill 与描边色分离**（审稿 P5.1）：`style.color` 恒为描边色；`style.fill`：

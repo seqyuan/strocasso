@@ -118,7 +118,8 @@ $defs:
       subject/object 可为元素或 stroke；stroke subject 亦支持 relative_to/absolute/align_left/align_top）; move: {id, dx?, dy?}; resize: {id, w?, h?};
       add_stroke: {stroke:{id, geometry:{type:bezier|polyline, control_points, closure}, style?, z?,
       semantic_candidates?, parent?}, coordinate_space?:normalized|px};
-      add_primitive: {id, kind:circle|ellipse, center, r?|rx?+ry?, coordinate_space?, style?};
+      add_primitive: {id, kind:circle|ellipse, center, r?|rx?+ry?, coordinate_space?, style?, z?, parent?, layer?};
+      set_primitive: {id, center?, r?|rx?+ry?, coordinate_space?, z?}（z-only 更新 detached 亦可）;
       set_stroke_style: {id, color?, width?, fill?, cap?, join?}（fill/cap/join 双层 Option：缺省不动、null 重置）;
       set_canvas: {w, h}。
       绝对坐标（at/absolute）为中性逃生舱，标记 absolute_override。

@@ -2005,3 +2005,63 @@ fn p6_untouched_stroke_stable() {
         b_before
     );
 }
+
+/// 审稿 P6.5：add_primitive 尊重 z/parent/layer（不再恒 0 沉底）；
+/// set_primitive 可改 z（detached 亦可，几何编辑仍拒）。
+#[test]
+fn p6_primitive_z_and_layering() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "p",
+        vec![op(
+            json!({"op":"add_primitive","id":"circ","kind":"circle","coordinate_space":"px",
+            "center":[600,400],"r":50,"z":9,"parent":"el_main","layer":"overlay",
+            "style":{"color":"#e11d48","width":3,"fill":"none"}}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("circ")];
+    assert_eq!(st.z, 9);
+    assert_eq!(st.layer, "overlay");
+    assert_eq!(st.parent, Some(ElementId::from("el_main")));
+    k.apply_ops(
+        "a",
+        "z",
+        vec![op(json!({"op":"set_primitive","id":"circ","z":3}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(k.scene().strokes[&StrokeId::from("circ")].z, 3);
+    // detached 后 z-only 仍可改
+    k.apply_ops(
+        "a",
+        "detach",
+        vec![op(json!({"op":"set_stroke_style","id":"circ","width":5.0}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(k.scene().strokes[&StrokeId::from("circ")].detached);
+    k.apply_ops(
+        "a",
+        "z2",
+        vec![op(json!({"op":"set_primitive","id":"circ","z":7}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(k.scene().strokes[&StrokeId::from("circ")].z, 7);
+    // detached 几何编辑拒绝
+    let err = k.apply_ops(
+        "a",
+        "geom",
+        vec![op(json!({"op":"set_primitive","id":"circ","r":80}))],
+        None,
+        None,
+    );
+    assert!(err.is_err());
+}
