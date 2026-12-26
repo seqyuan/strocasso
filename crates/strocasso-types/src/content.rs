@@ -261,8 +261,29 @@ pub struct PrimitiveSpec {
     pub ry: f64,
 }
 
+/// 线帽（审稿 P5.1）。None = butt（tiny-skia 默认，旧行为）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+/// 线连接（审稿 P5.1）。None = miter（tiny-skia 默认，旧行为）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
 /// 声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量；
 /// 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。
+///
+/// 审稿 P5.1：fill 与描边色分离 + 线帽/连接。新字段均 `skip_serializing_if=None`，
+/// 未设置时 canonical JSON 与旧版逐字节一致（C-10 重放不变）。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StrokeStyle {
     /// #RRGGBB（op 层校验；渲染/导出白名单兜底，C-15）。
@@ -270,6 +291,14 @@ pub struct StrokeStyle {
     pub color: String,
     #[serde(default = "default_stroke_width")]
     pub width: f64,
+    /// 闭合填充色：None = 沿用 color（旧行为）；Some("none") = 只描边不填充；
+    /// Some(#RRGGBB) = 独立填充色。开放路径忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<LineCap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<LineJoin>,
 }
 
 fn default_stroke_color() -> String {
@@ -285,6 +314,9 @@ impl Default for StrokeStyle {
         Self {
             color: default_stroke_color(),
             width: default_stroke_width(),
+            fill: None,
+            cap: None,
+            join: None,
         }
     }
 }

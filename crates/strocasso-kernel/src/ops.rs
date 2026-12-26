@@ -116,12 +116,31 @@ pub enum Op {
         coordinate_space: CoordinateSpace,
     },
     /// 声明样式部分更新（审稿 P2.5）；缺省字段不动。图元 stroke 编辑后 detached（C-11）。
+    /// 审稿 P5.1：fill/cap/join 双层 Option——缺省不动，null 重置为旧行为，值则设置。
     SetStrokeStyle {
         id: String,
         #[serde(default)]
         color: Option<String>,
         #[serde(default)]
         width: Option<f64>,
+        #[serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fill: Option<Option<String>>,
+        #[serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        cap: Option<Option<LineCap>>,
+        #[serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        join: Option<Option<LineJoin>>,
     },
     /// 图元（审稿 P2.6）：内核展开为闭合 bezier（四段 cubic，kappa 近似）。
     /// circle 用 r；ellipse 用 rx/ry。coordinate_space 同 stroke ops（C-10）。
@@ -243,6 +262,17 @@ fn valid_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// 双层 Option 反序列化（审稿 P5.1）：缺省 → None（不动，由 serde default 提供）；
+/// null → Some(None)（重置为旧行为）；值 → Some(Some(v))。
+/// serde 内置 Option 把 null 解为外层 None，无法表达「显式重置」，故需此适配器。
+fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(de).map(Some)
+}
+
 fn validate_style(style: &StrokeStyle) -> Result<(), KernelError> {
     if !valid_color(&style.color) {
         return Err(reject(
@@ -258,6 +288,15 @@ fn validate_style(style: &StrokeStyle) -> Result<(), KernelError> {
             ),
             vec![json!({"op": "set_stroke_style", "width": 2.0})],
         ));
+    }
+    // 审稿 P5.1：fill = "none"（只描边）或 #RRGGBB；None 沿用 color 不校验。
+    if let Some(f) = &style.fill {
+        if f != "none" && !valid_color(f) {
+            return Err(reject(
+                format!("stroke fill '{f}' invalid: #RRGGBB or \"none\" required"),
+                vec![json!({"op": "set_stroke_style", "fill": "#ffffff"})],
+            ));
+        }
     }
     Ok(())
 }
@@ -843,7 +882,14 @@ pub fn execute(
                 fx.touched.insert(ElementId::from(st.id.0.clone()));
                 scene.strokes.insert(st.id.clone(), st);
             }
-            Op::SetStrokeStyle { id, color, width } => {
+            Op::SetStrokeStyle {
+                id,
+                color,
+                width,
+                fill,
+                cap,
+                join,
+            } => {
                 let st = scene
                     .strokes
                     .get_mut(&StrokeId::from(id.clone()))
@@ -853,6 +899,15 @@ pub fn execute(
                 }
                 if let Some(w) = width {
                     st.style.width = *w;
+                }
+                if let Some(f) = fill {
+                    st.style.fill = f.clone();
+                }
+                if let Some(c) = cap {
+                    st.style.cap = *c;
+                }
+                if let Some(j) = join {
+                    st.style.join = *j;
                 }
                 validate_style(&st.style)?;
                 if st.primitive.is_some() {

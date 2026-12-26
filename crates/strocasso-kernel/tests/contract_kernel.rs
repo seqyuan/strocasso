@@ -1778,3 +1778,123 @@ fn store_single_writer_lock() {
     drop(k4);
     k3.save(dir.path()).unwrap();
 }
+
+/// 审稿 P5.1：set_stroke_style fill/cap/join 部分更新 + null 重置；缺省字段不动。
+#[test]
+fn p5_set_stroke_style_fill_cap_join() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "s",
+        vec![op(json!({"op":"add_stroke","stroke":{
+            "id":"st_s","geometry":{"type":"polyline","control_points":[[0.2,0.2],[0.8,0.8]],"closure":"closed"},
+            "style":{"color":"#141414","width":2.0}}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    k.apply_ops(
+        "a",
+        "style",
+        vec![op(json!({"op":"set_stroke_style","id":"st_s",
+            "fill":"#ff0000","cap":"round","join":"bevel"}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("st_s")];
+    assert_eq!(st.style.fill.as_deref(), Some("#ff0000"));
+    assert_eq!(st.style.cap, Some(LineCap::Round));
+    assert_eq!(st.style.join, Some(LineJoin::Bevel));
+    assert_eq!(st.style.color, "#141414", "缺省 color 不动");
+    // 只改 width，fill/cap/join 保留
+    k.apply_ops(
+        "a",
+        "w",
+        vec![op(json!({"op":"set_stroke_style","id":"st_s","width":6.0}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("st_s")];
+    assert_eq!(st.style.width, 6.0);
+    assert_eq!(st.style.fill.as_deref(), Some("#ff0000"));
+    // null 重置 fill/cap → 旧行为；未提及的 join 保留
+    k.apply_ops(
+        "a",
+        "reset",
+        vec![op(
+            json!({"op":"set_stroke_style","id":"st_s","fill":null,"cap":null}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("st_s")];
+    assert!(st.style.fill.is_none());
+    assert!(st.style.cap.is_none());
+    assert_eq!(st.style.join, Some(LineJoin::Bevel));
+}
+
+/// 审稿 P5.1：fill 校验——非法颜色拒绝；"none" 合法。
+#[test]
+fn p5_fill_validation() {
+    let mut k = kernel();
+    let err = k.apply_ops(
+        "a",
+        "bad",
+        vec![op(json!({"op":"add_stroke","stroke":{
+            "id":"st_b","geometry":{"type":"polyline","control_points":[[0.2,0.2],[0.8,0.8]],"closure":"closed"},
+            "style":{"color":"#141414","width":2.0,"fill":"javascript:alert(1)"}}}))],
+        None,
+        None,
+    );
+    assert!(err.is_err(), "非法 fill 拒绝");
+    k.apply_ops(
+        "a",
+        "ok",
+        vec![op(json!({"op":"add_stroke","stroke":{
+            "id":"st_n","geometry":{"type":"polyline","control_points":[[0.2,0.2],[0.8,0.8]],"closure":"closed"},
+            "style":{"color":"#141414","width":2.0,"fill":"none"}}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("st_n")]
+            .style
+            .fill
+            .as_deref(),
+        Some("none")
+    );
+}
+
+/// 审稿 P5.2：describe 笔触摘要（bbox/color/width/closed/n_ctrl/z）+ computed 标签。
+#[test]
+fn p5_describe_stroke_summary() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "s",
+        vec![op(json!({"op":"add_stroke","stroke":{
+            "id":"st_d","geometry":{"type":"polyline","control_points":[[0.25,0.25],[0.75,0.75]],"closure":"open"},
+            "style":{"color":"#ff0000","width":3.0},"z":7}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let d = k.describe(Lod::Full, false);
+    let sv = d
+        .strokes
+        .iter()
+        .find(|s| s.id == StrokeId::from("st_d"))
+        .unwrap();
+    assert_eq!(sv.color, "#ff0000");
+    assert_eq!(sv.width, 3.0);
+    assert!(!sv.closed);
+    assert_eq!(sv.n_ctrl, 2);
+    assert_eq!(sv.z, 7);
+    assert_eq!(sv.bbox_norm, [0.25, 0.25, 0.5, 0.5]);
+    assert!(d.metric_sources.contains_key("st_d.bbox_norm"));
+    assert!(d.layout_summary.contains("1 条笔触"));
+}

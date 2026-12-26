@@ -11,6 +11,22 @@ use strocasso_types::*;
 /// Render 后端 trait 已上移至 types（render ✗→ kernel 铁律）。
 pub use strocasso_types::RenderBackend;
 
+/// 审稿 P5.2：控制点包围盒（归一化 [x,y,w,h]）。空点列 → 零盒。
+pub fn stroke_bbox_norm(pts: &[[f64; 2]]) -> [f64; 4] {
+    if pts.is_empty() {
+        return [0.0; 4];
+    }
+    let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+    let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for [x, y] in pts {
+        x0 = x0.min(*x);
+        y0 = y0.min(*y);
+        x1 = x1.max(*x);
+        y1 = y1.max(*y);
+    }
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
 pub fn region_qualitative(rect: &Rect, canvas: &Canvas) -> String {
     let cx = rect.x + rect.w / 2.0;
     if cx < canvas.w / 3.0 {
@@ -69,12 +85,13 @@ pub fn build(
 
     // layout_summary：关系优先（反馈信息公理）。
     let mut summary = format!(
-        "画布 {}×{}{}；{} 个元素，{} 条约束。",
+        "画布 {}×{}{}；{} 个元素，{} 条约束，{} 条笔触。",
         scene.canvas.w,
         scene.canvas.h,
         scene.canvas.unit,
         scene.elements.len(),
-        scene.constraints.len()
+        scene.constraints.len(),
+        scene.strokes.len()
     );
     for c in scene.constraints.values() {
         summary.push(' ');
@@ -244,6 +261,21 @@ pub fn build(
                         formula: ECONOMY_FORMULA.into(),
                     },
                 );
+                // 审稿 P5.2：几何/样式摘要。bbox/n_ctrl 为 computed:geometry_v1；
+                // color/width/fill/closed/z/parent/layer 为 declared（不打标签）。
+                let bbox_norm = stroke_bbox_norm(&st.geometry.control_points);
+                metric_sources.insert(
+                    format!("{}.bbox_norm", st.id),
+                    SourceTag::Computed {
+                        formula: ECONOMY_FORMULA.into(),
+                    },
+                );
+                metric_sources.insert(
+                    format!("{}.n_ctrl", st.id),
+                    SourceTag::Computed {
+                        formula: ECONOMY_FORMULA.into(),
+                    },
+                );
                 StrokeView {
                     id: st.id.clone(),
                     declared_candidates: st
@@ -259,6 +291,15 @@ pub fn build(
                     closure_gap,
                     cost: st.economy_cost.total,
                     state: st.state,
+                    bbox_norm,
+                    color: st.style.color.clone(),
+                    width: st.style.width,
+                    fill: st.style.fill.clone(),
+                    closed: st.geometry.closure == Closure::Closed,
+                    n_ctrl: st.economy_cost.n_ctrl,
+                    z: st.z,
+                    parent: st.parent.as_ref().map(|p| p.0.clone()),
+                    layer: st.layer.clone(),
                 }
             })
             .collect()

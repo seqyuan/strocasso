@@ -400,12 +400,36 @@
         "state"
       ],
       "properties": {
+        "bbox_norm": {
+          "description": "审稿 P5.2：几何/样式摘要（declared + computed），让 agent 不看图也能推理结构。 控制点包围盒（归一化 [x,y,w,h]，computed:geometry_v1）。",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "closed": {
+          "default": false,
+          "type": "boolean"
+        },
         "closure_gap": {
           "type": [
             "number",
             "null"
           ],
           "format": "double"
+        },
+        "color": {
+          "default": "",
+          "type": "string"
         },
         "cost": {
           "type": "number",
@@ -426,7 +450,18 @@
         "evidence_status": {
           "$ref": "#/definitions/EvidenceStatus"
         },
+        "fill": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
+          "type": "string"
+        },
+        "layer": {
+          "default": "",
           "type": "string"
         },
         "measured_ambiguity": {
@@ -456,8 +491,31 @@
             }
           ]
         },
+        "n_ctrl": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "parent": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "$ref": "#/definitions/StrokeState"
+        },
+        "width": {
+          "default": 0.0,
+          "type": "number",
+          "format": "double"
+        },
+        "z": {
+          "default": 0,
+          "type": "integer",
+          "format": "int64"
         }
       }
     },

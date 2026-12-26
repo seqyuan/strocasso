@@ -436,6 +436,24 @@
         "polyline"
       ]
     },
+    "LineCap": {
+      "description": "线帽（审稿 P5.1）。None = butt（tiny-skia 默认，旧行为）。",
+      "type": "string",
+      "enum": [
+        "butt",
+        "round",
+        "square"
+      ]
+    },
+    "LineJoin": {
+      "description": "线连接（审稿 P5.1）。None = miter（tiny-skia 默认，旧行为）。",
+      "type": "string",
+      "enum": [
+        "miter",
+        "round",
+        "bevel"
+      ]
+    },
     "PrimitiveKind": {
       "description": "图元类型（审稿 P2.6）：内核侧展开为闭合 bezier，agent 不再手写四段 cubic。",
       "type": "string",
@@ -782,13 +800,40 @@
       ]
     },
     "StrokeStyle": {
-      "description": "声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量； 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。",
+      "description": "声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量； 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。\n\n审稿 P5.1：fill 与描边色分离 + 线帽/连接。新字段均 `skip_serializing_if=None`， 未设置时 canonical JSON 与旧版逐字节一致（C-10 重放不变）。",
       "type": "object",
       "properties": {
+        "cap": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LineCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "color": {
           "title": "RRGGBB（op 层校验；渲染/导出白名单兜底，C-15）。",
           "default": "#141414",
           "type": "string"
+        },
+        "fill": {
+          "description": "闭合填充色：None = 沿用 color（旧行为）；Some(\"none\") = 只描边不填充； Some(#RRGGBB) = 独立填充色。开放路径忽略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "join": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LineJoin"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "width": {
           "default": 2.0,

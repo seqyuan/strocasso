@@ -245,7 +245,10 @@ impl HeadlessRenderer {
     }
 
     fn draw_strokes(&self, pm: &mut Pixmap, scene: &Scene, mode: RenderMode) {
-        for st in scene.strokes.values() {
+        // 审稿 P5.1：绘制顺序 = (z, id)，与元素一致；z 缺省 0 → 退化为 id 字典序（旧行为）。
+        let mut ordered: Vec<&strocasso_types::Stroke> = scene.strokes.values().collect();
+        ordered.sort_by(|a, b| a.z.cmp(&b.z).then_with(|| a.id.cmp(&b.id)));
+        for st in ordered {
             if st.state == StrokeState::Deprecated {
                 continue;
             }
@@ -297,16 +300,30 @@ impl HeadlessRenderer {
                 // declared 样式（审稿 P2.5）；ghost 透明度保留过程语义。
                 let mut c = parse_color(&st.style.color);
                 c.set_alpha(alpha as f32 / 255.0);
-                // 闭合 stroke 填充（审稿 P2.6）：先填后描。
+                // 闭合 stroke 填充（审稿 P2.6/P5.1）：先填后描。
+                // fill=None 沿用 color（旧行为）；"none" 只描边；#RRGGBB 独立填充色。
                 if st.geometry.closure == strocasso_types::Closure::Closed {
-                    let mut fp = Paint::default();
-                    fp.set_color(c);
-                    pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
+                    let fill_color = match &st.style.fill {
+                        None => Some(c),
+                        Some(f) if f == "none" => None,
+                        Some(f) => {
+                            let mut fc = parse_color(f);
+                            fc.set_alpha(alpha as f32 / 255.0);
+                            Some(fc)
+                        }
+                    };
+                    if let Some(fc) = fill_color {
+                        let mut fp = Paint::default();
+                        fp.set_color(fc);
+                        pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
+                    }
                 }
                 let mut sp = Paint::default();
                 sp.set_color(c);
                 let stroke = tiny_skia::Stroke {
                     width: st.style.width as f32,
+                    line_cap: map_cap(st.style.cap),
+                    line_join: map_join(st.style.join),
                     ..Default::default()
                 };
                 pm.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
@@ -385,7 +402,7 @@ impl RenderBackend for HeadlessRenderer {
 }
 
 /// C-15：SVG 导出（导出半）。自生成干净 SVG：文本 XML escape、颜色白名单、
-/// 无 script/外部引用/远程实体。确定性：元素 (z,id) 排序，stroke 按 ID 序。
+/// 无 script/外部引用/远程实体。确定性：元素 (z,id) 排序，stroke (z,id) 排序（审稿 P5.1）。
 /// 文本画基线近似（y + font_size）；ghost stroke 以 opacity 0.35 保留（过程可见性）。
 pub fn export_svg(
     scene: &Scene,
@@ -432,7 +449,9 @@ pub fn export_svg(
             ));
         }
     }
-    for st in scene.strokes.values() {
+    let mut strokes: Vec<&strocasso_types::Stroke> = scene.strokes.values().collect();
+    strokes.sort_by(|a, b| a.z.cmp(&b.z).then_with(|| a.id.cmp(&b.id)));
+    for st in strokes {
         if st.state == StrokeState::Deprecated {
             continue;
         }
@@ -482,13 +501,27 @@ pub fn export_svg(
         };
         let color = validated_color(&st.style.color);
         let width = st.style.width;
-        let fill = if st.geometry.closure == strocasso_types::Closure::Closed {
-            validated_color(&st.style.color)
-        } else {
+        let fill = if st.geometry.closure != strocasso_types::Closure::Closed {
             "none".into()
+        } else {
+            match &st.style.fill {
+                None => validated_color(&st.style.color),
+                Some(f) if f == "none" => "none".into(),
+                Some(f) => validated_color(f),
+            }
+        };
+        let cap = match st.style.cap {
+            Some(strocasso_types::LineCap::Round) => " stroke-linecap=\"round\"",
+            Some(strocasso_types::LineCap::Square) => " stroke-linecap=\"square\"",
+            _ => "",
+        };
+        let join = match st.style.join {
+            Some(strocasso_types::LineJoin::Round) => " stroke-linejoin=\"round\"",
+            Some(strocasso_types::LineJoin::Bevel) => " stroke-linejoin=\"bevel\"",
+            _ => "",
         };
         out.push_str(&format!(
-            "  <path d=\"{d}\" fill=\"{fill}\" stroke=\"{color}\" stroke-width=\"{width}\"{opacity}/>\n"
+            "  <path d=\"{d}\" fill=\"{fill}\" stroke=\"{color}\" stroke-width=\"{width}\"{cap}{join}{opacity}/>\n"
         ));
     }
     out.push_str("</svg>\n");
@@ -519,6 +552,23 @@ fn validated_color(s: &str) -> String {
         t.to_lowercase()
     } else {
         "#e8e8e8".into()
+    }
+}
+
+/// 审稿 P5.1：线帽/连接映射（None = tiny-skia 默认，旧行为）。
+fn map_cap(c: Option<strocasso_types::LineCap>) -> tiny_skia::LineCap {
+    match c {
+        Some(strocasso_types::LineCap::Round) => tiny_skia::LineCap::Round,
+        Some(strocasso_types::LineCap::Square) => tiny_skia::LineCap::Square,
+        _ => tiny_skia::LineCap::Butt,
+    }
+}
+
+fn map_join(j: Option<strocasso_types::LineJoin>) -> tiny_skia::LineJoin {
+    match j {
+        Some(strocasso_types::LineJoin::Round) => tiny_skia::LineJoin::Round,
+        Some(strocasso_types::LineJoin::Bevel) => tiny_skia::LineJoin::Bevel,
+        _ => tiny_skia::LineJoin::Miter,
     }
 }
 
@@ -661,6 +711,7 @@ mod tests {
             st.style = StrokeStyle {
                 color: "#ff0000".into(),
                 width: 6.0,
+                ..Default::default()
             };
         }
         let pm = r
@@ -689,6 +740,7 @@ mod tests {
             st.style = StrokeStyle {
                 color: "#FF0000".into(),
                 width: 5.0,
+                ..Default::default()
             };
         }
         let svg = export_svg(&s, &BTreeMap::new()).unwrap();
@@ -739,6 +791,7 @@ mod fill_tests {
                 style: StrokeStyle {
                     color: "#0000ff".into(),
                     width: 2.0,
+                    ..Default::default()
                 },
                 primitive: None,
                 detached: false,
@@ -751,6 +804,172 @@ mod fill_tests {
         assert!(p.blue() > 200 && p.red() < 100, "closed fill blue: {p:?}");
         let svg = export_svg(&s, &BTreeMap::new()).unwrap();
         assert!(svg.contains("fill=\"#0000ff\""), "SVG closed fill");
+    }
+
+    /// 审稿 P5.1：fill 与描边色分离——内部填充色 ≠ 边缘描边色。
+    #[test]
+    fn fill_separate_from_stroke_color() {
+        let r = HeadlessRenderer::new();
+        let mut s = tests::strocasso_kernel_test_scene();
+        s.strokes.insert(
+            StrokeId::from("st_sep"),
+            Stroke {
+                id: StrokeId::from("st_sep"),
+                geometry: Geometry {
+                    kind: GeometryKind::Polyline,
+                    control_points: vec![[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]],
+                    closure: Closure::Closed,
+                },
+                style: StrokeStyle {
+                    color: "#0000ff".into(),
+                    width: 8.0,
+                    fill: Some("#ff0000".into()),
+                    ..Default::default()
+                },
+                ..stroke_defaults()
+            },
+        );
+        let pm = r
+            .pixmap(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        let center = pm.pixel(200, 150).expect("center");
+        assert!(
+            center.red() > 200 && center.blue() < 100,
+            "fill red: {center:?}"
+        );
+        let edge = pm.pixel(80, 150).expect("left edge");
+        assert!(
+            edge.blue() > 200 && edge.red() < 100,
+            "stroke blue: {edge:?}"
+        );
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(svg.contains("fill=\"#ff0000\"") && svg.contains("stroke=\"#0000ff\""));
+    }
+
+    /// 审稿 P5.1：fill="none" 只描边不填充；SVG 同步。
+    #[test]
+    fn fill_none_means_outline_only() {
+        let r = HeadlessRenderer::new();
+        let mut s = tests::strocasso_kernel_test_scene();
+        s.strokes.insert(
+            StrokeId::from("st_none"),
+            Stroke {
+                id: StrokeId::from("st_none"),
+                geometry: Geometry {
+                    kind: GeometryKind::Polyline,
+                    control_points: vec![[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]],
+                    closure: Closure::Closed,
+                },
+                style: StrokeStyle {
+                    color: "#0000ff".into(),
+                    width: 2.0,
+                    fill: Some("none".into()),
+                    ..Default::default()
+                },
+                ..stroke_defaults()
+            },
+        );
+        let pm = r
+            .pixmap(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        let center = pm.pixel(200, 150).expect("center");
+        assert!(
+            center.red() > 250 && center.green() > 250 && center.blue() > 250,
+            "no fill: {center:?}"
+        );
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(svg.contains("fill=\"none\""), "SVG fill none");
+    }
+
+    /// 审稿 P5.1：绘制顺序 = (z, id)，z 高者覆盖；缺省 z=0 退化为 id 序。
+    #[test]
+    fn z_order_overrides_id_order() {
+        let r = HeadlessRenderer::new();
+        let mut s = tests::strocasso_kernel_test_scene();
+        // a_id 字典序在前但 z 低；z_id 字典序在后但 z 高 → 中心应为 z_id 颜色。
+        for (id, z, color) in [("a_low", 0, "#ff0000"), ("z_high", 5, "#00ff00")] {
+            s.strokes.insert(
+                StrokeId::from(id),
+                Stroke {
+                    id: StrokeId::from(id),
+                    geometry: Geometry {
+                        kind: GeometryKind::Polyline,
+                        control_points: vec![[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]],
+                        closure: Closure::Closed,
+                    },
+                    style: StrokeStyle {
+                        color: color.into(),
+                        width: 2.0,
+                        ..Default::default()
+                    },
+                    z,
+                    ..stroke_defaults()
+                },
+            );
+        }
+        let pm = r
+            .pixmap(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        let p = pm.pixel(200, 150).expect("center");
+        assert!(p.green() > 200 && p.red() < 100, "z_high on top: {p:?}");
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        // SVG path 无 id 属性，用颜色出现顺序验证 (z,id) 排序：red(z0) 先 green(z5) 后。
+        let red = svg.find("#ff0000").unwrap();
+        let green = svg.find("#00ff00").unwrap();
+        assert!(red < green, "SVG (z,id) 排序");
+    }
+
+    /// 审稿 P5.1：线帽/连接进 SVG。
+    #[test]
+    fn cap_and_join_in_svg() {
+        let mut s = tests::strocasso_kernel_test_scene();
+        s.strokes.insert(
+            StrokeId::from("st_cap"),
+            Stroke {
+                id: StrokeId::from("st_cap"),
+                geometry: Geometry {
+                    kind: GeometryKind::Polyline,
+                    control_points: vec![[0.1, 0.1], [0.5, 0.5]],
+                    closure: Closure::Open,
+                },
+                style: StrokeStyle {
+                    color: "#141414".into(),
+                    width: 4.0,
+                    cap: Some(LineCap::Round),
+                    join: Some(LineJoin::Round),
+                    ..Default::default()
+                },
+                ..stroke_defaults()
+            },
+        );
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(svg.contains("stroke-linecap=\"round\""));
+        assert!(svg.contains("stroke-linejoin=\"round\""));
+    }
+
+    /// 测试用 Stroke 中性默认（除 id/geometry/style/z 外）。
+    fn stroke_defaults() -> Stroke {
+        Stroke {
+            id: StrokeId::from("_"),
+            geometry: Geometry {
+                kind: GeometryKind::Polyline,
+                control_points: vec![[0.0, 0.0], [1.0, 1.0]],
+                closure: Closure::Open,
+            },
+            dynamics: Dynamics::default(),
+            brush: Brush::default(),
+            style: StrokeStyle::default(),
+            primitive: None,
+            detached: false,
+            semantic_candidates: vec![],
+            intent: StrokeIntent::default(),
+            economy_cost: EconomyCost::default(),
+            state: StrokeState::default(),
+            layer: "content".into(),
+            z: 0,
+            parent: None,
+            provenance: Provenance::default(),
+        }
     }
 }
 

@@ -68,6 +68,26 @@ pub struct StrokeView {
     pub closure_gap: Option<f64>,
     pub cost: f64,
     pub state: StrokeState,
+    /// 审稿 P5.2：几何/样式摘要（declared + computed），让 agent 不看图也能推理结构。
+    /// 控制点包围盒（归一化 [x,y,w,h]，computed:geometry_v1）。
+    #[serde(default)]
+    pub bbox_norm: [f64; 4],
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub n_ctrl: u64,
+    #[serde(default)]
+    pub z: i64,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub layer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
