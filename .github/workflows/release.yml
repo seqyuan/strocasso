@@ -159,6 +159,9 @@ jobs:
 
   release:
     needs: [gate, build]
+    # 可选平台（macOS）failure/cancelled 不得阻塞发布：continue-on-error 只豁免
+    # failure，不豁免 cancelled；硬门禁在下方 Verify required platforms 步骤。
+    if: always() && needs.gate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -166,11 +169,12 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Verify required platforms (linux + windows)
+      - name: Verify required platforms (linux-gnu + linux-musl + windows)
         run: |
           set -euo pipefail
           ls -la artifacts
           test -f "artifacts/strocasso-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+          test -f "artifacts/strocasso-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl.tar.gz"
           test -f "artifacts/strocasso-${GITHUB_REF_NAME}-x86_64-pc-windows-msvc.zip"
       - name: Checksums
         run: |
