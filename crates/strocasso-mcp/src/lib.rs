@@ -20,7 +20,7 @@ use strocasso_jobs::JobManager;
 use strocasso_kernel::{BranchOp, Kernel, Op};
 use strocasso_types::{
     CommitId, CriticBackend, CriticLoop, CritiqueOpts, IdempotencyKey, JobId, JobKind, Lod,
-    RenderBackend,
+    RenderBackend, RenderMode,
 };
 use tokio::sync::Mutex;
 
@@ -97,6 +97,19 @@ pub struct ApplyParams {
     pub base_commit: Option<String>,
     #[serde(default)]
     pub idempotent: bool,
+    /// 审稿 P5.3：提交后回显画面（缺省 true）。小步提交 → 看画面 → 再继续。
+    #[serde(default = "default_preview")]
+    pub preview: bool,
+}
+
+fn default_preview() -> bool {
+    true
+}
+
+/// PNG → base64（与 REST render job 结果同格式）。
+fn png_b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -152,10 +165,10 @@ impl StrocassoServer {
         })
     }
 
-    /// 批量事务：原子提交/拒绝；幂等；retry-on-stale（C-06/C-14）。
+    /// 事务提交：原子提交/拒绝；幂等；retry-on-stale（C-06/C-14）。
     #[tool(
         name = "apply_ops",
-        description = "Atomic batch transaction. ops: JSON array of op objects (add_element/set_constraint/anchor/...). Returns tx result with diff + solver_facts, or structured rejection with repair_options."
+        description = "Atomic transaction. Prefer small incremental commits (8-20 ops), then look at the returned preview_png_base64 (or query render) before continuing. ops: JSON array (add_stroke/add_primitive/add_element/set_constraint/set_stroke_style/set_canvas/...). Returns tx result with diff + solver_facts + preview, or structured rejection with repair_options."
     )]
     pub async fn apply_ops(
         &self,
@@ -181,7 +194,15 @@ impl StrocassoServer {
         match s.kernel.apply_ops(&p.actor, &p.intent, parsed, base, idem) {
             Ok(r) => {
                 s.persist()?;
-                Ok(serde_json::to_string(&r).unwrap())
+                let mut v = serde_json::to_value(&r).unwrap();
+                // 审稿 P5.3：回显画面（agent 的眼睛）。渲染失败不阻断提交。
+                if p.preview {
+                    if let Ok(bytes) = s.kernel.render_png(RenderMode::Formal) {
+                        v["preview_png_base64"] = json!(png_b64(&bytes));
+                        v["preview_mime"] = json!("image/png");
+                    }
+                }
+                Ok(v.to_string())
             }
             Err(e) => {
                 s.persist().ok();
@@ -193,7 +214,7 @@ impl StrocassoServer {
     /// 查询：describe 由 Kernel 单源服务（C-03）；critique 测量不移动 head（C-07）。
     #[tool(
         name = "query",
-        description = "Query kinds: describe{lod,include_computed} | what_is_at{x_norm,y_norm} | explain_constraint{id} | list_unresolved | resolve{text} | diff_commits{a,b} | scene_info | critique{target,loop?,questions?,seed?,roles?} (sync inner) | request_critique{target,loop?,questions?} (async job) | job{id}. Structural queries never block on render/evidence."
+        description = "Query kinds: describe{lod,include_computed} | what_is_at{x_norm,y_norm} | explain_constraint{id} | list_unresolved | resolve{text} | diff_commits{a,b} | scene_info | render{mode?} (PNG base64, agent's eyes) | critique{target,loop?,questions?,seed?,roles?} (sync inner) | request_critique{target,loop?,questions?} (async job) | job{id}. Structural queries never block on render/evidence."
     )]
     pub async fn query(&self, Parameters(p): Parameters<QueryParams>) -> Result<String, String> {
         let mut s = self.state.lock().await;
@@ -314,11 +335,36 @@ impl StrocassoServer {
                 let id = JobId::from(p.params.get("id").and_then(Value::as_str).unwrap_or(""));
                 json!({"job": s.jobs.status(&id).await, "result": s.jobs.result(&id).await})
             }
-            "render" | "propose_strokes" => {
+            "render" => {
+                // 审稿 P5.3：渲染是查询函数——在 agent 接口上成立。
+                let mode_str = p
+                    .params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("formal");
+                let mode = match mode_str {
+                    "draft" => RenderMode::Draft,
+                    "line_only" => RenderMode::LineOnly,
+                    "underdrawing" => RenderMode::Underdrawing,
+                    "debug" => RenderMode::Debug,
+                    _ => RenderMode::Formal,
+                };
+                let bytes = s
+                    .kernel
+                    .render_png(mode)
+                    .map_err(|e| e.to_json().to_string())?;
+                json!({
+                    "png_base64": png_b64(&bytes),
+                    "mime": "image/png",
+                    "mode": mode_str,
+                    "canvas": {"w": s.kernel.scene().canvas.w, "h": s.kernel.scene().canvas.h},
+                })
+            }
+            "propose_strokes" => {
                 return Err(json!({
                     "error": "not_available_in_A0",
                     "kind": p.kind,
-                    "hint": "render via CLI; propose_strokes lands in B1"
+                    "hint": "propose_strokes lands in B1"
                 })
                 .to_string());
             }

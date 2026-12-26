@@ -293,3 +293,77 @@ async fn persist_failure_does_not_fail_commit() {
     let r: Value = resp.json().await.unwrap();
     assert_eq!(r["status"], "committed");
 }
+
+/// 审稿 P5.3/P5.4：REST apply 回显 + describe include_computed + /critique 同步。
+#[tokio::test]
+async fn rest_preview_critique_describe_computed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().to_path_buf();
+    let gate = Arc::new(LocalGateStub::new());
+    let jobs = JobManager::new();
+    let kernel = Kernel::new(
+        strocasso_kernel::dag::empty_scene("s_p5", Default::default()),
+        Arc::new(StubMetrics),
+        Arc::new(InMemoryEvidence::new()),
+        gate.clone(),
+    )
+    .with_render(Arc::new(HeadlessRenderer::new()))
+    .with_critic(Arc::new(strocasso_types::StubCritic));
+    let kernel = wire_events(kernel, &jobs);
+    kernel.save(&store).unwrap();
+    let state = RestState {
+        kernel: Arc::new(tokio::sync::Mutex::new(kernel)),
+        gate,
+        jobs,
+        store,
+        renderer: Arc::new(HeadlessRenderer::new()),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // apply + preview
+    let r: Value = client
+        .post(format!("{base}/apply_ops"))
+        .json(&json!({"actor": "a", "preview": true, "ops": [
+            {"op": "add_stroke", "stroke": {
+                "id": "st_r",
+                "geometry": {"type": "polyline", "control_points": [[0.2,0.2],[0.8,0.8]], "closure": "open"},
+                "semantic_candidates": [{"role": "line", "plausibility": 0.9}]}}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "committed", "apply: {r}");
+    assert!(r["preview_png_base64"].as_str().is_some(), "REST preview");
+
+    // describe include_computed + 笔触摘要
+    let d: Value = client
+        .get(format!("{base}/describe?lod=full&include_computed=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(d["strokes"][0]["bbox_norm"].is_array(), "stroke summary");
+    assert_eq!(d["strokes"][0]["color"], "#141414");
+
+    // /critique 同步（stub）
+    let c: Value = client
+        .post(format!("{base}/critique"))
+        .json(&json!({"target": "st_r", "loop": "inner"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(c.get("error").is_none(), "critique: {c}");
+}

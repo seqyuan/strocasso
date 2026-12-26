@@ -388,6 +388,24 @@ impl Kernel {
             .map_err(KernelError::Unsupported)
     }
 
+    /// 审稿 P5.3：headless 光栅（agent 的眼睛）。经 RenderBackend trait（mcp ✗→ render）；
+    /// 后端未装配 → RenderUnavailable（结构查询不受影响，C-03）。不移动 head（C-17）。
+    pub fn render_png(&mut self, mode: RenderMode) -> Result<Vec<u8>, KernelError> {
+        let render = self.render.clone().ok_or(KernelError::RenderUnavailable)?;
+        let d = self.describe(Lod::Full, false);
+        let values: BTreeMap<ElementId, Rect> = d
+            .elements
+            .iter()
+            .map(|e| {
+                let [x, y, w, h] = e.bbox_px;
+                (e.id.clone(), Rect { x, y, w, h })
+            })
+            .collect();
+        render
+            .raster(&self.scene, &values, mode)
+            .map_err(KernelError::Unsupported)
+    }
+
     pub fn gate(&self) -> &dyn Gate {
         self.gate.as_ref()
     }

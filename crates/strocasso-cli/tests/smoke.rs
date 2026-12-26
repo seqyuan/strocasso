@@ -369,7 +369,11 @@ fn serve_http_holds_store_lock_against_cli() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(up, "serve-http 就绪");
-    // 服务持锁期间 CLI apply 拒绝（单写者过渡语义，结构化 JSON 非 panic）
+    // 审稿 P5.5：服务持锁期间 CLI 遇锁自动转发（单写者不变量保留，CLI 退化为客户端）。
+    assert!(
+        store.join("endpoint.json").exists(),
+        "serve-http 广播 endpoint"
+    );
     let ops = store.join("ops_lock.json");
     std::fs::write(
         &ops,
@@ -382,7 +386,34 @@ fn serve_http_holds_store_lock_against_cli() {
         &store,
         &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
     );
-    assert_eq!(r["error"], "store_locked");
+    assert_eq!(r["status"], "committed", "CLI 遇锁转发提交: {r}");
+    let info = run(&store, &["info"]);
+    assert!(info["head"].as_str().is_some(), "info 转发: {info}");
+    // render 转发：经 REST job 轮询落盘 PNG。
+    let out = store.join("fwd.png");
+    let rr = run(
+        &store,
+        &["render", "--mode", "formal", "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(rr["via"], "forward", "render forward: {rr}");
+    assert!(std::fs::metadata(&out)
+        .map(|m| m.len() > 0)
+        .unwrap_or(false));
+    // 无 endpoint（服务不可达）→ 落回 store_locked 结构化错误。
+    std::fs::remove_file(store.join("endpoint.json")).unwrap();
+    let ops_y = store.join("ops_y.json");
+    std::fs::write(
+        &ops_y,
+        serde_json::to_vec(&json!([{"op": "add_element", "id": "y", "role": "box",
+                                   "type": "shape", "size": {"w": 20, "h": 20}}]))
+        .unwrap(),
+    )
+    .unwrap();
+    let locked = run(
+        &store,
+        &["apply", "--ops", ops_y.to_str().unwrap(), "--actor", "a"],
+    );
+    assert_eq!(locked["error"], "store_locked");
     drop(_child);
     // 等端口释放（锁随进程释放）后 CLI 恢复
     let mut freed = false;
@@ -396,7 +427,7 @@ fn serve_http_holds_store_lock_against_cli() {
     assert!(freed, "服务停止");
     let r2 = run(
         &store,
-        &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
+        &["apply", "--ops", ops_y.to_str().unwrap(), "--actor", "a"],
     );
     assert_eq!(r2["status"], "committed");
 }

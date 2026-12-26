@@ -25,6 +25,8 @@ strocasso-jobs = { path = "../strocasso-jobs" }
 clap = { version = "4", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true
+base64.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking"] }
 tokio = { version = "1", features = ["full"] }
 
 [lints]

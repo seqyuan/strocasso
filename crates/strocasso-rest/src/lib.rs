@@ -22,7 +22,7 @@ use strocasso_gate::{Gate, LocalGateStub};
 use strocasso_jobs::JobManager;
 use strocasso_kernel::{Kernel, Op};
 use strocasso_render::HeadlessRenderer;
-use strocasso_types::{ElementId, Event, JobKind, Lod, Rect, RenderMode};
+use strocasso_types::{CriticLoop, CritiqueOpts, ElementId, Event, JobKind, Lod, Rect, RenderMode};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -53,6 +53,7 @@ pub fn router(state: RestState) -> Router {
         .route("/apply_ops", post(apply_ops))
         .route("/describe", get(describe))
         .route("/scene_info", get(scene_info))
+        .route("/critique", post(critique_sync))
         .route("/gate/requests", get(gate_requests))
         .route("/gate/approve", post(gate_approve))
         .route("/gestures/begin", post(gesture_begin))
@@ -87,6 +88,11 @@ struct ApplyBody {
     ops: Vec<Value>,
     #[serde(default)]
     base_commit: Option<String>,
+    #[serde(default)]
+    idempotent: bool,
+    /// 审稿 P5.3：提交后回显画面（REST 缺省 false；画布自有成像管线）。
+    #[serde(default)]
+    preview: bool,
 }
 
 async fn apply_ops(State(s): State<RestState>, Json(b): Json<ApplyBody>) -> impl IntoResponse {
@@ -101,17 +107,41 @@ async fn apply_ops(State(s): State<RestState>, Json(b): Json<ApplyBody>) -> impl
         }
     };
     let mut k = s.kernel.lock().await;
-    let base = b.base_commit.map(strocasso_types::CommitId::from);
-    match k.apply_ops(&b.actor, &b.intent, ops, base, None) {
+    let base = b.base_commit.clone().map(strocasso_types::CommitId::from);
+    let idem = if b.idempotent {
+        let canonical = serde_json::to_value(&ops).unwrap();
+        match strocasso_types::IdempotencyKey::new(
+            &b.actor,
+            k.scene().scene_id.clone(),
+            canonical.as_array().unwrap(),
+        ) {
+            Ok(key) => Some(key),
+            Err(e) => {
+                return (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
+                )
+            }
+        }
+    } else {
+        None
+    };
+    match k.apply_ops(&b.actor, &b.intent, ops, base, idem) {
         Ok(r) => {
+            let mut v = serde_json::to_value(&r).unwrap();
+            // 审稿 P5.3：可选回显（渲染失败不阻断提交）。
+            if b.preview {
+                if let Ok(bytes) = k.render_png(RenderMode::Formal) {
+                    v["preview_png_base64"] =
+                        json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                    v["preview_mime"] = json!("image/png");
+                }
+            }
             drop(k);
             if let Err(e) = persist(&s).await {
                 eprintln!("persist failed (commit in memory, disk may lag): {e}");
             }
-            (
-                axum::http::StatusCode::OK,
-                Json(serde_json::to_value(r).unwrap()),
-            )
+            (axum::http::StatusCode::OK, Json(v))
         }
         Err(e) => (axum::http::StatusCode::CONFLICT, Json(e.to_json())),
     }
@@ -126,8 +156,54 @@ async fn describe(
         "regions" => Lod::Regions,
         _ => Lod::Full,
     };
+    let ic = q
+        .get("include_computed")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     let mut k = s.kernel.lock().await;
-    Json(serde_json::to_value(k.describe(lod, false)).unwrap())
+    Json(serde_json::to_value(k.describe(lod, ic)).unwrap())
+}
+
+#[derive(Deserialize)]
+struct CritiqueBody {
+    #[serde(default = "default_critique_actor")]
+    actor: String,
+    target: String,
+    /// inner | outer（缺省 inner）
+    #[serde(default, rename = "loop")]
+    loop_kind: String,
+    #[serde(default)]
+    questions: Vec<String>,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    roles: Option<Vec<String>>,
+}
+fn default_critique_actor() -> String {
+    "rest_agent".into()
+}
+
+/// 审稿 P5.4：同步 critique（内环廉价）。C-07：不移动 head、不重写 state.json；
+/// 证据经 FsEvidenceStore 落盘。外环长任务走 MCP request_critique job。
+async fn critique_sync(
+    State(s): State<RestState>,
+    Json(b): Json<CritiqueBody>,
+) -> impl IntoResponse {
+    let loop_kind = if b.loop_kind == "outer" {
+        CriticLoop::Outer
+    } else {
+        CriticLoop::Inner
+    };
+    let opts = CritiqueOpts {
+        questions: b.questions,
+        seed: b.seed,
+        roles: b.roles,
+    };
+    let mut k = s.kernel.lock().await;
+    match k.request_critique(&b.actor, &b.target, loop_kind, opts) {
+        Ok(report) => Json(serde_json::to_value(report).unwrap()),
+        Err(e) => Json(e.to_json()),
+    }
 }
 
 async fn scene_info(State(s): State<RestState>) -> impl IntoResponse {

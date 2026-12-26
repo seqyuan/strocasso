@@ -116,6 +116,11 @@ fn mcp_stdio_six_tools_and_apply() {
     let text = apply["result"]["content"][0]["text"].as_str().unwrap();
     let tx: Value = serde_json::from_str(text).unwrap();
     assert_eq!(tx["status"], "committed", "apply: {apply}");
+    // 审稿 P5.3：apply 缺省回显画面。
+    assert!(
+        tx["preview_png_base64"].as_str().is_some(),
+        "apply preview: {tx}"
+    );
 
     // query describe
     let q = rpc(
@@ -145,6 +150,22 @@ fn mcp_stdio_six_tools_and_apply() {
     let info: Value =
         serde_json::from_str(si["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(info["head"], "cm_0002");
+
+    // 审稿 P5.3：query render —— 渲染是查询函数，在 agent 接口上成立。
+    let rq = rpc(
+        &mut child,
+        &mut reader,
+        6,
+        "tools/call",
+        json!({
+            "name": "query",
+            "arguments": {"kind": "render", "params": {"mode": "formal"}}
+        }),
+    );
+    let rv: Value =
+        serde_json::from_str(rq["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(rv["png_base64"].as_str().is_some(), "render: {rv}");
+    assert_eq!(rv["mime"], "image/png");
 
     child.kill().ok();
     child.wait().ok();

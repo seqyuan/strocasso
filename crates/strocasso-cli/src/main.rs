@@ -9,7 +9,10 @@ use std::sync::Arc;
 use strocasso_evidence::InMemoryEvidence;
 use strocasso_fonts::InterMetrics;
 use strocasso_gate::{Gate, LocalGateStub};
-use strocasso_kernel::{Kernel, Op};
+mod forward;
+
+use forward::Forward;
+use strocasso_kernel::{Kernel, KernelError, Op};
 use strocasso_render::HeadlessRenderer;
 use strocasso_types::{CriticLoop, CritiqueOpts, ElementId, IdempotencyKey, Lod, Rect, RenderMode};
 
@@ -50,6 +53,9 @@ enum Cmd {
         /// 构造幂等键 (actor, scene, ops_hash)
         #[arg(long)]
         idempotent: bool,
+        /// 提交后回显画面（审稿 P5.3）
+        #[arg(long)]
+        preview: bool,
     },
     /// 结构化描述（Kernel 单源，C-03）
     Describe {
@@ -150,18 +156,30 @@ fn save_gate(store: &std::path::Path, gate: &LocalGateStub) {
     .ok();
 }
 
-fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Kernel {
+fn load_kernel(store: &std::path::Path, gate: Arc<LocalGateStub>) -> Result<Kernel, KernelError> {
     // B0：证据持久化（judged 重放只取回，C-10）+ Render/Critic 装配（组合根）。
     let evidence = Arc::new(
         strocasso_evidence::FsEvidenceStore::open(store.join("evidence"))
             .expect("evidence store open"),
     );
-    Kernel::load(store, Arc::new(InterMetrics::new()), evidence, gate)
-        .unwrap_or_else(|e| fail(e.to_json()))
-        .with_render(Arc::new(
-            HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
-        ))
-        .with_critic(critic_backend(store))
+    Ok(
+        Kernel::load(store, Arc::new(InterMetrics::new()), evidence, gate)?
+            .with_render(Arc::new(
+                HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
+            ))
+            .with_critic(critic_backend(store)),
+    )
+}
+
+/// 审稿 P5.5：StoreLocked → 转发运行中的 serve-http；无服务 → 落回结构化错误。
+fn forward_or_fail(store: &std::path::Path, req: Forward, e: KernelError) -> ! {
+    if matches!(e, KernelError::StoreLocked(_)) {
+        if let Some(v) = forward::try_forward(store, req) {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            std::process::exit(if v.get("error").is_some() { 1 } else { 0 });
+        }
+    }
+    fail(e.to_json())
 }
 
 /// B0 仪器选择：STROCASSO_CRITIC=sidecar → Python sidecar（CLIP 内环/VLM 外环）；
@@ -233,8 +251,8 @@ fn main() {
             actor,
             intent,
             idempotent,
+            preview,
         } => {
-            let mut k = load_kernel(&cli.store, gate.clone());
             let bytes =
                 std::fs::read(&ops).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
             let ops_value: Value = serde_json::from_slice(&bytes)
@@ -243,6 +261,21 @@ fn main() {
                 .as_array()
                 .cloned()
                 .unwrap_or_else(|| fail(json!({"error": "ops must be a JSON array"})));
+            let mut k = match load_kernel(&cli.store, gate.clone()) {
+                Ok(k) => k,
+                Err(e) => forward_or_fail(
+                    &cli.store,
+                    Forward::Apply {
+                        actor,
+                        intent,
+                        ops: Value::Array(arr),
+                        base,
+                        idempotent,
+                        preview,
+                    },
+                    e,
+                ),
+            };
             let parsed: Vec<Op> = serde_json::from_value(Value::Array(arr.clone()))
                 .unwrap_or_else(|e| fail(json!({"error": format!("op schema: {e}")})));
             let idem = if idempotent {
@@ -265,7 +298,16 @@ fn main() {
                 Ok(r) => {
                     k.save(&cli.store).unwrap_or_else(|e| fail(e.to_json()));
                     save_gate(&cli.store, &gate);
-                    println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                    let mut v = serde_json::to_value(&r).unwrap();
+                    if preview {
+                        if let Ok(bytes) = k.render_png(RenderMode::Formal) {
+                            use base64::Engine;
+                            v["preview_png_base64"] =
+                                json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                            v["preview_mime"] = json!("image/png");
+                        }
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
                 }
                 Err(e) => {
                     save_gate(&cli.store, &gate); // 审批请求也要持久化
@@ -276,65 +318,89 @@ fn main() {
         Cmd::Describe {
             lod,
             include_computed,
-        } => {
-            let mut k = load_kernel(&cli.store, gate);
-            let d = k.describe(lod_parse(&lod), include_computed);
-            println!("{}", serde_json::to_string_pretty(&d).unwrap());
-        }
-        Cmd::Render { mode, out } => {
-            let mut k = load_kernel(&cli.store, gate);
-            let d = k.describe(Lod::Full, false);
-            let values: BTreeMap<ElementId, Rect> = d
-                .elements
-                .iter()
-                .map(|e| {
-                    let [x, y, w, h] = e.bbox_px;
-                    (e.id.clone(), Rect { x, y, w, h })
-                })
-                .collect();
-            let renderer = HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new()));
-            let bytes = renderer
-                .render_png(k.scene(), &values, mode_parse(&mode))
-                .unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
-            std::fs::write(&out, bytes).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
-            println!("{}", json!({"rendered": out, "mode": mode}));
-        }
+        } => match load_kernel(&cli.store, gate) {
+            Ok(mut k) => {
+                let d = k.describe(lod_parse(&lod), include_computed);
+                println!("{}", serde_json::to_string_pretty(&d).unwrap());
+            }
+            Err(e) => forward_or_fail(
+                &cli.store,
+                Forward::Describe {
+                    lod,
+                    include_computed,
+                },
+                e,
+            ),
+        },
+        Cmd::Render { mode, out } => match load_kernel(&cli.store, gate) {
+            Ok(mut k) => {
+                let d = k.describe(Lod::Full, false);
+                let values: BTreeMap<ElementId, Rect> = d
+                    .elements
+                    .iter()
+                    .map(|e| {
+                        let [x, y, w, h] = e.bbox_px;
+                        (e.id.clone(), Rect { x, y, w, h })
+                    })
+                    .collect();
+                let renderer = HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new()));
+                let bytes = renderer
+                    .render_png(k.scene(), &values, mode_parse(&mode))
+                    .unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
+                std::fs::write(&out, bytes)
+                    .unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
+                println!("{}", json!({"rendered": out, "mode": mode}));
+            }
+            Err(e) => forward_or_fail(&cli.store, Forward::Render { mode, out }, e),
+        },
         Cmd::Critique {
             target,
             r#loop,
             questions,
             seed,
             roles,
-        } => {
-            let mut k = load_kernel(&cli.store, gate);
-            let loop_kind = if r#loop == "outer" {
-                CriticLoop::Outer
-            } else {
-                CriticLoop::Inner
-            };
-            let split = |s: Option<String>| -> Option<Vec<String>> {
-                s.map(|x| {
-                    x.split(',')
-                        .map(|p| p.trim().to_owned())
-                        .filter(|p| !p.is_empty())
-                        .collect()
-                })
-            };
-            let opts = CritiqueOpts {
-                questions: split(questions).unwrap_or_default(),
-                seed,
-                roles: split(roles),
-            };
-            match k.request_critique("cli_user", &target, loop_kind, opts) {
-                // C-07：测量不重写 state.json；证据已经 FsEvidenceStore 落盘。
-                Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
-                Err(e) => fail(e.to_json()),
+        } => match load_kernel(&cli.store, gate) {
+            Ok(mut k) => {
+                let loop_kind = if r#loop == "outer" {
+                    CriticLoop::Outer
+                } else {
+                    CriticLoop::Inner
+                };
+                let split = |s: Option<String>| -> Option<Vec<String>> {
+                    s.map(|x| {
+                        x.split(',')
+                            .map(|p| p.trim().to_owned())
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                };
+                let opts = CritiqueOpts {
+                    questions: split(questions).unwrap_or_default(),
+                    seed,
+                    roles: split(roles),
+                };
+                match k.request_critique("cli_user", &target, loop_kind, opts) {
+                    // C-07：测量不重写 state.json；证据已经 FsEvidenceStore 落盘。
+                    Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                    Err(e) => fail(e.to_json()),
+                }
             }
-        }
-        Cmd::Info => {
-            let k = load_kernel(&cli.store, gate);
-            println!("{}", serde_json::to_string_pretty(&k.scene_info()).unwrap());
-        }
+            Err(e) => forward_or_fail(
+                &cli.store,
+                Forward::Critique {
+                    target,
+                    loop_kind: r#loop,
+                    questions,
+                    seed,
+                    roles,
+                },
+                e,
+            ),
+        },
+        Cmd::Info => match load_kernel(&cli.store, gate) {
+            Ok(k) => println!("{}", serde_json::to_string_pretty(&k.scene_info()).unwrap()),
+            Err(e) => forward_or_fail(&cli.store, Forward::Info, e),
+        },
         Cmd::Serve => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             rt.block_on(async {
@@ -355,7 +421,8 @@ fn main() {
             rt.block_on(async {
                 let gate = load_gate(&cli.store);
                 let jobs = strocasso_jobs::JobManager::new();
-                let kernel = load_kernel(&cli.store, gate.clone());
+                let kernel =
+                    load_kernel(&cli.store, gate.clone()).unwrap_or_else(|e| fail(e.to_json()));
                 let kernel = strocasso_rest::wire_events(kernel, &jobs);
                 let state = strocasso_rest::RestState {
                     kernel: std::sync::Arc::new(tokio::sync::Mutex::new(kernel)),
@@ -368,15 +435,26 @@ fn main() {
                     ),
                 };
                 let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                // 审稿 P5.5：advertise endpoint，供 CLI 遇锁转发（进程退出时清除）。
+                let ep =
+                    json!({"url": format!("http://127.0.0.1:{port}"), "pid": std::process::id()});
+                std::fs::create_dir_all(&cli.store).ok();
+                std::fs::write(
+                    cli.store.join("endpoint.json"),
+                    serde_json::to_vec_pretty(&ep).unwrap(),
+                )
+                .ok();
                 eprintln!("canvas: http://{addr}/");
-                if let Err(e) = strocasso_rest::serve(state, addr).await {
+                let res = strocasso_rest::serve(state, addr).await;
+                std::fs::remove_file(cli.store.join("endpoint.json")).ok();
+                if let Err(e) = res {
                     eprintln!("serve-http error: {e}");
                     std::process::exit(1);
                 }
             });
         }
         Cmd::Export { format, out, actor } => {
-            let mut k = load_kernel(&cli.store, gate.clone());
+            let mut k = load_kernel(&cli.store, gate.clone()).unwrap_or_else(|e| fail(e.to_json()));
             let token = std::env::var("GATE_TOKEN").ok();
             let target = json!({"format": format});
             match gate.authorize(&actor, "export", &target, token.as_deref()) {
@@ -401,12 +479,25 @@ fn main() {
         }
         Cmd::Gate { action } => match action {
             GateCmd::Requests => {
+                if let Some(v) = forward::try_forward(&cli.store, Forward::GateRequests) {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    std::process::exit(if v.get("error").is_some() { 1 } else { 0 });
+                }
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&gate.requests()).unwrap()
                 );
             }
             GateCmd::Approve { request } => {
+                if let Some(v) = forward::try_forward(
+                    &cli.store,
+                    Forward::GateApprove {
+                        request: request.clone(),
+                    },
+                ) {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    std::process::exit(if v.get("error").is_some() { 1 } else { 0 });
+                }
                 let rid = strocasso_types::RequestId::from(request);
                 match gate.approve(&rid, "cli_user") {
                     Ok(token) => {
