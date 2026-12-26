@@ -15,7 +15,7 @@ use strocasso_types::{
     geometry_metrics, ElementId, ElementState, ElementType, Rect, RenderBackend, RenderMode, Scene,
     StrokeState,
 };
-use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
 
 pub const RENDERER_VERSION: &str = "renderer_v1";
 
@@ -190,11 +190,17 @@ impl HeadlessRenderer {
                 pb.close();
             }
             if let Some(path) = pb.finish() {
-                let mut sp = Paint::default();
                 let alpha = if ghost { 90 } else { 255 };
                 // declared 样式（审稿 P2.5）；ghost 透明度保留过程语义。
                 let mut c = parse_color(&st.style.color);
                 c.set_alpha(alpha as f32 / 255.0);
+                // 闭合 stroke 填充（审稿 P2.6）：先填后描。
+                if st.geometry.closure == strocasso_types::Closure::Closed {
+                    let mut fp = Paint::default();
+                    fp.set_color(c);
+                    pm.fill_path(&path, &fp, FillRule::Winding, Transform::identity(), None);
+                }
+                let mut sp = Paint::default();
                 sp.set_color(c);
                 let stroke = tiny_skia::Stroke {
                     width: st.style.width as f32,
@@ -373,8 +379,13 @@ pub fn export_svg(
         };
         let color = validated_color(&st.style.color);
         let width = st.style.width;
+        let fill = if st.geometry.closure == strocasso_types::Closure::Closed {
+            validated_color(&st.style.color)
+        } else {
+            "none".into()
+        };
         out.push_str(&format!(
-            "  <path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\"{opacity}/>\n"
+            "  <path d=\"{d}\" fill=\"{fill}\" stroke=\"{color}\" stroke-width=\"{width}\"{opacity}/>\n"
         ));
     }
     out.push_str("</svg>\n");
@@ -447,6 +458,8 @@ mod tests {
                     seed: 1,
                 },
                 style: StrokeStyle::default(),
+                primitive: None,
+                detached: false,
                 semantic_candidates: vec![],
                 intent: StrokeIntent {
                     tension: "taut".into(),
@@ -469,7 +482,7 @@ mod tests {
         s
     }
 
-    fn strocasso_kernel_test_scene() -> Scene {
+    pub(crate) fn strocasso_kernel_test_scene() -> Scene {
         Scene {
             scene_id: SceneId::from("s_render"),
             head: None,
@@ -588,5 +601,52 @@ mod tests {
         let svg2 = export_svg(&s, &BTreeMap::new()).unwrap();
         assert!(svg2.contains("stroke=\"#e8e8e8\""), "白名单兜底");
         assert!(!svg2.contains("javascript"));
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+    use strocasso_types::*;
+
+    /// 审稿 P2.6：闭合 stroke 以 declared 颜色填充；SVG 同步。
+    #[test]
+    fn closed_stroke_filled_with_declared_color() {
+        let r = HeadlessRenderer::new();
+        let mut s = tests::strocasso_kernel_test_scene();
+        s.strokes.insert(
+            StrokeId::from("st_fill"),
+            Stroke {
+                id: StrokeId::from("st_fill"),
+                geometry: Geometry {
+                    kind: GeometryKind::Polyline,
+                    control_points: vec![[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]],
+                    closure: Closure::Closed,
+                },
+                dynamics: Dynamics::default(),
+                brush: Brush::default(),
+                semantic_candidates: vec![],
+                intent: StrokeIntent::default(),
+                economy_cost: EconomyCost::default(),
+                state: StrokeState::default(),
+                layer: "content".into(),
+                z: 0,
+                parent: None,
+                provenance: Provenance::default(),
+                style: StrokeStyle {
+                    color: "#0000ff".into(),
+                    width: 2.0,
+                },
+                primitive: None,
+                detached: false,
+            },
+        );
+        let pm = r
+            .pixmap(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        let p = pm.pixel(200, 150).expect("center pixel");
+        assert!(p.blue() > 200 && p.red() < 100, "closed fill blue: {p:?}");
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(svg.contains("fill=\"#0000ff\""), "SVG closed fill");
     }
 }

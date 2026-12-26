@@ -436,6 +436,46 @@
         "polyline"
       ]
     },
+    "PrimitiveKind": {
+      "description": "图元类型（审稿 P2.6）：内核侧展开为闭合 bezier，agent 不再手写四段 cubic。",
+      "type": "string",
+      "enum": [
+        "circle",
+        "ellipse"
+      ]
+    },
+    "PrimitiveSpec": {
+      "description": "图元规格（归一化坐标，C-10）。展开几何的权威来源；用户编辑后 detached（C-11）。",
+      "type": "object",
+      "required": [
+        "cx",
+        "cy",
+        "kind",
+        "rx",
+        "ry"
+      ],
+      "properties": {
+        "cx": {
+          "type": "number",
+          "format": "double"
+        },
+        "cy": {
+          "type": "number",
+          "format": "double"
+        },
+        "kind": {
+          "$ref": "#/definitions/PrimitiveKind"
+        },
+        "rx": {
+          "type": "number",
+          "format": "double"
+        },
+        "ry": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
     "Priority": {
       "type": "string",
       "enum": [
@@ -589,6 +629,10 @@
             }
           ]
         },
+        "detached": {
+          "default": false,
+          "type": "boolean"
+        },
         "dynamics": {
           "default": {
             "breaks": [],
@@ -644,6 +688,18 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "primitive": {
+          "description": "C-11：图元展开来源规格；用户编辑后 detached，再生成时幸存。",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PrimitiveSpec"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "provenance": {

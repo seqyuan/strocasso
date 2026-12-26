@@ -243,6 +243,24 @@ impl Default for StrokeIntent {
     }
 }
 
+/// 图元类型（审稿 P2.6）：内核侧展开为闭合 bezier，agent 不再手写四段 cubic。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimitiveKind {
+    Circle,
+    Ellipse,
+}
+
+/// 图元规格（归一化坐标，C-10）。展开几何的权威来源；用户编辑后 detached（C-11）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrimitiveSpec {
+    pub kind: PrimitiveKind,
+    pub cx: f64,
+    pub cy: f64,
+    pub rx: f64,
+    pub ry: f64,
+}
+
 /// 声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量；
 /// 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -386,6 +404,11 @@ pub struct Stroke {
     /// 声明样式（declared，C-02）；渲染消费 color/width。
     #[serde(default)]
     pub style: StrokeStyle,
+    /// C-11：图元展开来源规格；用户编辑后 detached，再生成时幸存。
+    #[serde(default)]
+    pub primitive: Option<PrimitiveSpec>,
+    #[serde(default)]
+    pub detached: bool,
     #[serde(default)]
     pub semantic_candidates: Vec<SemanticCandidate>,
     #[serde(default)]

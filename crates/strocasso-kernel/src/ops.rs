@@ -115,13 +115,44 @@ pub enum Op {
         #[serde(default)]
         coordinate_space: CoordinateSpace,
     },
-    /// 声明样式部分更新（审稿 P2.5）；缺省字段不动。
+    /// 声明样式部分更新（审稿 P2.5）；缺省字段不动。图元 stroke 编辑后 detached（C-11）。
     SetStrokeStyle {
         id: String,
         #[serde(default)]
         color: Option<String>,
         #[serde(default)]
         width: Option<f64>,
+    },
+    /// 图元（审稿 P2.6）：内核展开为闭合 bezier（四段 cubic，kappa 近似）。
+    /// circle 用 r；ellipse 用 rx/ry。coordinate_space 同 stroke ops（C-10）。
+    AddPrimitive {
+        id: String,
+        kind: PrimitiveKind,
+        center: [f64; 2],
+        #[serde(default)]
+        r: Option<f64>,
+        #[serde(default)]
+        rx: Option<f64>,
+        #[serde(default)]
+        ry: Option<f64>,
+        #[serde(default)]
+        coordinate_space: CoordinateSpace,
+        #[serde(default)]
+        style: Option<StrokeStyle>,
+    },
+    /// 图元规格部分更新 + 再生成（C-11）；detached 后拒绝，须直接编辑几何。
+    SetPrimitive {
+        id: String,
+        #[serde(default)]
+        center: Option<[f64; 2]>,
+        #[serde(default)]
+        r: Option<f64>,
+        #[serde(default)]
+        rx: Option<f64>,
+        #[serde(default)]
+        ry: Option<f64>,
+        #[serde(default)]
+        coordinate_space: CoordinateSpace,
     },
     /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
     /// B1 换 add_stroke(candidate_id) 流。
@@ -227,6 +258,67 @@ fn validate_style(style: &StrokeStyle) -> Result<(), KernelError> {
         ));
     }
     Ok(())
+}
+
+/// 四段 cubic 圆/椭圆近似常数（最大径向误差 ~0.027%，geometry_v1）。
+const KAPPA: f64 = 0.5522847498307936;
+
+/// 图元展开：13 控制点（4 段 cubic），起点 (cx+rx, cy)，顺时针（屏幕坐标）。
+fn primitive_points(sp: &PrimitiveSpec) -> Vec<[f64; 2]> {
+    let (cx, cy, rx, ry) = (sp.cx, sp.cy, sp.rx, sp.ry);
+    let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+    vec![
+        [cx + rx, cy],
+        [cx + rx, cy + ky],
+        [cx + kx, cy + ry],
+        [cx, cy + ry],
+        [cx - kx, cy + ry],
+        [cx - rx, cy + ky],
+        [cx - rx, cy],
+        [cx - rx, cy - ky],
+        [cx - kx, cy - ry],
+        [cx, cy - ry],
+        [cx + kx, cy - ry],
+        [cx + rx, cy - ky],
+        [cx + rx, cy],
+    ]
+}
+
+/// 图元域校验：中心同 stroke 出血域；半径 (0, 1.5]（归一化）。
+fn validate_primitive(cx: f64, cy: f64, rx: f64, ry: f64) -> Result<(), KernelError> {
+    if !cx.is_finite() || !cy.is_finite() || !rx.is_finite() || !ry.is_finite() {
+        return Err(reject("primitive center/radii must be finite", vec![]));
+    }
+    let lim = 1.0 + NORM_BLEED;
+    if cx < -NORM_BLEED || cx > lim || cy < -NORM_BLEED || cy > lim {
+        return Err(reject(
+            format!("primitive center ({cx}, {cy}) outside normalized domain; if pixels, use coordinate_space:\"px\""),
+            vec![json!({"op": "add_primitive", "coordinate_space": "px"})],
+        ));
+    }
+    if rx <= 0.0 || ry <= 0.0 || rx > 1.5 || ry > 1.5 {
+        return Err(reject(
+            format!("primitive radii ({rx}, {ry}) invalid: (0, 1.5] normalized required"),
+            vec![json!({"op": "add_primitive", "kind": "circle", "r": 0.1})],
+        ));
+    }
+    Ok(())
+}
+
+/// px → 归一化除数（canvas 正尺寸守卫）。
+fn space_divisors(space: CoordinateSpace, canvas: &Canvas) -> Result<(f64, f64), KernelError> {
+    match space {
+        CoordinateSpace::Px => {
+            if canvas.w <= 0.0 || canvas.h <= 0.0 {
+                return Err(reject(
+                    "canvas dimensions must be positive for px input",
+                    vec![],
+                ));
+            }
+            Ok((canvas.w, canvas.h))
+        }
+        CoordinateSpace::Normalized => Ok((1.0, 1.0)),
+    }
 }
 
 /// 坐标换算 + 域校验（C-14 修复提示）。返回归一化点列。
@@ -721,6 +813,10 @@ pub fn execute(
                 st.geometry.control_points = pts;
                 // 几何变更 → economy 同步重推（不得残留旧成本）。
                 st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
+                // C-11：用户编辑图元生成几何 → detached，再生成时幸存。
+                if st.primitive.is_some() {
+                    st.detached = true;
+                }
             }
             Op::AddStroke {
                 stroke,
@@ -757,6 +853,143 @@ pub fn execute(
                     st.style.width = *w;
                 }
                 validate_style(&st.style)?;
+                if st.primitive.is_some() {
+                    st.detached = true;
+                }
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::AddPrimitive {
+                id,
+                kind,
+                center,
+                r,
+                rx,
+                ry,
+                coordinate_space,
+                style,
+            } => {
+                if scene.strokes.contains_key(&StrokeId::from(id.clone())) {
+                    return Err(reject(
+                        format!("stroke {id} exists"),
+                        vec![json!({"op": "set_primitive", "id": id})],
+                    ));
+                }
+                let (rw, rh) = match kind {
+                    PrimitiveKind::Circle => {
+                        let r = r.ok_or_else(|| {
+                            reject(
+                                "circle requires r",
+                                vec![json!({"op": "add_primitive", "kind": "circle", "r": 0.1})],
+                            )
+                        })?;
+                        (r, r)
+                    }
+                    PrimitiveKind::Ellipse => {
+                        let rx = rx.ok_or_else(|| {
+                            reject(
+                                "ellipse requires rx and ry",
+                                vec![json!({"op": "add_primitive", "kind": "ellipse", "rx": 0.2, "ry": 0.1})],
+                            )
+                        })?;
+                        let ry = ry.ok_or_else(|| {
+                            reject(
+                                "ellipse requires rx and ry",
+                                vec![json!({"op": "add_primitive", "kind": "ellipse", "rx": 0.2, "ry": 0.1})],
+                            )
+                        })?;
+                        (rx, ry)
+                    }
+                };
+                let (dw, dh) = space_divisors(*coordinate_space, &scene.canvas)?;
+                let spec = PrimitiveSpec {
+                    kind: *kind,
+                    cx: center[0] / dw,
+                    cy: center[1] / dh,
+                    rx: rw / dw,
+                    ry: rh / dh,
+                };
+                validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
+                let style = style.clone().unwrap_or_default();
+                validate_style(&style)?;
+                let geometry = Geometry {
+                    kind: GeometryKind::Bezier,
+                    control_points: primitive_points(&spec),
+                    closure: Closure::Closed,
+                };
+                let economy_cost = EconomyCost::from_geometry(&geometry, &scene.canvas);
+                let st = Stroke {
+                    id: StrokeId::from(id.clone()),
+                    geometry,
+                    dynamics: Dynamics::default(),
+                    brush: Brush::default(),
+                    semantic_candidates: vec![],
+                    intent: StrokeIntent::default(),
+                    economy_cost,
+                    state: StrokeState::default(),
+                    layer: "content".into(),
+                    z: 0,
+                    parent: None,
+                    provenance: Provenance {
+                        actor: ctx.actor.into(),
+                        ..Default::default()
+                    },
+                    style,
+                    primitive: Some(spec),
+                    detached: false,
+                };
+                fx.added.push(id.clone());
+                fx.touched.insert(ElementId::from(id.clone()));
+                scene.strokes.insert(st.id.clone(), st);
+            }
+            Op::SetPrimitive {
+                id,
+                center,
+                r,
+                rx,
+                ry,
+                coordinate_space,
+            } => {
+                let st = scene
+                    .strokes
+                    .get_mut(&StrokeId::from(id.clone()))
+                    .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
+                let mut spec = st.primitive.ok_or_else(|| {
+                    reject(
+                        format!("{id} is not a primitive"),
+                        vec![json!({"op": "set_stroke_geometry", "id": id})],
+                    )
+                })?;
+                if st.detached {
+                    return Err(reject(
+                        format!("{id} detached (C-11): edit geometry directly"),
+                        vec![json!({"op": "set_stroke_geometry", "id": id})],
+                    ));
+                }
+                let (dw, dh) = space_divisors(*coordinate_space, &scene.canvas)?;
+                if let Some(c) = center {
+                    spec.cx = c[0] / dw;
+                    spec.cy = c[1] / dh;
+                }
+                match spec.kind {
+                    PrimitiveKind::Circle => {
+                        if let Some(r) = r {
+                            spec.rx = *r / dw;
+                            spec.ry = *r / dh;
+                        }
+                    }
+                    PrimitiveKind::Ellipse => {
+                        if let Some(v) = rx {
+                            spec.rx = *v / dw;
+                        }
+                        if let Some(v) = ry {
+                            spec.ry = *v / dh;
+                        }
+                    }
+                }
+                validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
+                st.geometry.control_points = primitive_points(&spec);
+                st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
+                st.primitive = Some(spec);
                 fx.touched.insert(ElementId::from(id.clone()));
             }
             Op::SetPayload { id, payload } => {

@@ -239,6 +239,8 @@ fn sample_stroke() -> Stroke {
             seed: 1234,
         },
         style: StrokeStyle::default(),
+        primitive: None,
+        detached: false,
         semantic_candidates: vec![SemanticCandidate {
             role: "back_contour".into(),
             plausibility: 0.62,

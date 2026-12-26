@@ -860,6 +860,8 @@ fn sample_stroke() -> Stroke {
             seed: 1234,
         },
         style: StrokeStyle::default(),
+        primitive: None,
+        detached: false,
         semantic_candidates: vec![SemanticCandidate {
             role: "back_contour".into(),
             plausibility: 0.62,
@@ -1625,4 +1627,111 @@ fn stroke_style_declared_validation_and_partial_update() {
     );
     assert!(matches!(r, Err(KernelError::Rejected { .. })));
     assert_eq!(k.scene().strokes[&StrokeId::from("st_s")].style.width, 3.0);
+}
+
+/// 审稿 P2.6：图元内核展开（C-11 generated 语义）+ detached + 再生成 + 域校验。
+#[test]
+fn c11_primitive_expansion_and_detached() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "circle",
+        vec![op(
+            json!({"op": "add_primitive", "id": "circ", "kind": "circle",
+                       "center": [0.5, 0.5], "r": 0.2}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("circ")];
+    assert_eq!(st.geometry.control_points.len(), 13, "4 段 cubic");
+    assert_eq!(st.geometry.closure, Closure::Closed);
+    assert!(st.primitive.is_some());
+    assert!(!st.detached);
+    assert_eq!(st.economy_cost.n_ctrl, 13);
+    // 锚点在圆上
+    for idx in [0, 3, 6, 9] {
+        let p = st.geometry.control_points[idx];
+        let d = ((p[0] - 0.5).powi(2) + (p[1] - 0.5).powi(2)).sqrt();
+        assert!((d - 0.2).abs() < 1e-9, "anchor {idx} on circle");
+    }
+
+    // px 椭圆
+    k.apply_ops(
+        "a",
+        "ellipse",
+        vec![op(
+            json!({"op": "add_primitive", "id": "ell", "kind": "ellipse",
+                       "coordinate_space": "px", "center": [600, 400], "rx": 300, "ry": 200}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let spec = k.scene().strokes[&StrokeId::from("ell")].primitive.unwrap();
+    assert_eq!((spec.cx, spec.cy, spec.rx, spec.ry), (0.5, 0.5, 0.25, 0.25));
+
+    // 用户编辑几何 → detached（C-11）
+    k.apply_ops(
+        "a",
+        "edit",
+        vec![op(json!({"op": "set_stroke_geometry", "id": "circ",
+                       "control_points": [[0.3, 0.3], [0.7, 0.7]]}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(k.scene().strokes[&StrokeId::from("circ")].detached);
+    // detached 后 SetPrimitive 拒绝
+    let r = k.apply_ops(
+        "a",
+        "regen",
+        vec![op(json!({"op": "set_primitive", "id": "circ", "r": 0.3}))],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::Rejected { .. })));
+
+    // 未 detached 的椭圆：规格更新 + 再生成
+    k.apply_ops(
+        "a",
+        "regen ell",
+        vec![op(json!({"op": "set_primitive", "id": "ell", "rx": 0.1}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("ell")];
+    assert_eq!(st.primitive.unwrap().rx, 0.1);
+    assert!((st.geometry.control_points[0][0] - 0.6).abs() < 1e-9);
+
+    // 非图元 stroke 的 SetPrimitive 拒绝
+    k.apply_ops(
+        "a",
+        "plain",
+        vec![op(json!({"op": "add_stroke", "stroke": {
+            "id": "plain", "geometry": {"type": "polyline", "control_points": [[0.1, 0.1], [0.5, 0.5]], "closure": "open"}}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let r = k.apply_ops(
+        "a",
+        "bad",
+        vec![op(json!({"op": "set_primitive", "id": "plain", "r": 0.1}))],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::Rejected { .. })));
+
+    // 域校验：circle 缺 r / r=0 / 中心越界
+    for bad in [
+        json!({"op": "add_primitive", "id": "b1", "kind": "circle", "center": [0.5, 0.5]}),
+        json!({"op": "add_primitive", "id": "b2", "kind": "circle", "center": [0.5, 0.5], "r": 0.0}),
+        json!({"op": "add_primitive", "id": "b3", "kind": "circle", "center": [400.0, 300.0], "r": 0.1}),
+    ] {
+        let r = k.apply_ops("a", "bad", vec![op(bad)], None, None);
+        assert!(matches!(r, Err(KernelError::Rejected { .. })));
+    }
 }
