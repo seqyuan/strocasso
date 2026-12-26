@@ -60,6 +60,9 @@ strocasso --store $S render --out step1.png             # 同样转发
 
 笔触隐藏规则与示例见 **api/cookbook.md**。
 
+实时流（审稿 P7）：`GET /events/sse` 推送 `stroke_delta`（向量差）+ `render_ready`（渲染就绪即推图，
+取代 poll）；agent 开一条 SSE 连接即可看着画布长，人画 agent 即时可见。画布客户端增量渲染新笔触。
+
 ## B0 Critic 仪器（ADR-0006）
 
 缺省 `StubCritic`（确定性占位，仪器串含 stub）。真实仪器走 Python sidecar：

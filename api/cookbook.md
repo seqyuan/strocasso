@@ -103,6 +103,23 @@ stroke 以**刚性平移自由度**接入求解器。锚点（`center`/`first`/`
 commit 序列就是手稿。REST `GET /commits` 返回历史；`POST /render {commit}` 渲染任意历史 commit。
 画布侧栏有**回放时间轴**滑块：拖动逐 commit 重绘，「回到最新」恢复实时成像。
 
+## 实时流：人机共视（审稿 P7）
+
+agent 不再一次次拉整帧——订阅事件流，看着画布长：
+
+- **SSE 通道**：`GET /events/sse`（长连接 HTTP，harness 无关）。推送总线全部事件：
+  - `stroke_delta`：携带真实几何/样式（added/updated/removed）——客户端增量渲染，无需整帧光栅。
+  - `render_ready`：服务端 draft 渲染就绪即推 png_base64（图像主动推送，取代 poll）。
+  - `committed` / 手势 / job 状态。
+- **画布**：消费 `render_ready` 直显（去 poll）+ `stroke_delta` 客户端增量画新笔触（canvas2D，
+  bezier/polyline、fill/描边、(z,id) 排序）——逐笔「长出来」。WS `/events` 仍供浏览器。
+- **agent 用法**：开一条 SSE 连接watch 实时帧；按需仍用 `describe`（含 control_points/样式）/
+  `query{render}`。人画 agent 即时可见，反之亦然。
+
+```bash
+curl -N http://127.0.0.1:8080/events/sse   # 实时事件流（stroke_delta / render_ready / committed）
+```
+
 ## 常见陷阱
 
 - 想画圆却手写 4 个控制点 → 用 `add_primitive`。
