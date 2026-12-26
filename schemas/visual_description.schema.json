@@ -431,6 +431,15 @@
           "default": "",
           "type": "string"
         },
+        "constraint_status": {
+          "description": "审稿 P6.1：subject 为本 stroke 的约束状态折叠（可操控构图）。",
+          "default": "satisfied",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConstraintStatus"
+            }
+          ]
+        },
         "cost": {
           "type": "number",
           "format": "double"

@@ -535,3 +535,84 @@ fn c14_iis_minimal_conflict_set() {
         s2.solve().unwrap();
     }
 }
+
+/// 审稿 P6.1：测试用 stroke（中性默认）。
+fn stroke(id: &str, pts: Vec<[f64; 2]>) -> Stroke {
+    Stroke {
+        id: StrokeId::from(id),
+        geometry: Geometry {
+            kind: GeometryKind::Polyline,
+            control_points: pts,
+            closure: Closure::Open,
+        },
+        dynamics: Dynamics::default(),
+        brush: Brush::default(),
+        style: StrokeStyle::default(),
+        primitive: None,
+        detached: false,
+        semantic_candidates: vec![],
+        intent: StrokeIntent::default(),
+        economy_cost: EconomyCost::default(),
+        state: StrokeState::default(),
+        layer: "content".into(),
+        z: 0,
+        parent: None,
+        provenance: Provenance::default(),
+    }
+}
+
+/// 审稿 P6.1：coincide 锚点约束——stroke 平移求解；锚定参考不动。
+#[test]
+fn p6_coincide_stroke_anchor_translation() {
+    let mut sv = LayoutSolver::new(canvas());
+    let els = elements(&[]);
+    sv.sync_elements(&els).unwrap();
+    let mut strokes = BTreeMap::new();
+    strokes.insert(
+        StrokeId::from("fork"),
+        stroke(
+            "fork",
+            vec![
+                [100.0 / 1200.0, 100.0 / 800.0],
+                [200.0 / 1200.0, 300.0 / 800.0],
+            ],
+        ),
+    );
+    strokes.insert(
+        StrokeId::from("wheel"),
+        stroke(
+            "wheel",
+            vec![
+                [550.0 / 1200.0, 350.0 / 800.0],
+                [650.0 / 1200.0, 350.0 / 800.0],
+                [650.0 / 1200.0, 450.0 / 800.0],
+                [550.0 / 1200.0, 450.0 / 800.0],
+            ],
+        ),
+    );
+    sv.sync_strokes(&strokes).unwrap();
+    sv.set_anchor_stroke(&StrokeId::from("fork"), true).unwrap();
+    let c = con(
+        "c1",
+        "coincide",
+        "wheel",
+        Some("fork"),
+        json!({"subject_anchor":"center","object_anchor":"last"}),
+        Priority::Required,
+    );
+    sv.set_constraint(&c, &els).unwrap();
+    let out = sv.solve().unwrap();
+    let t = out.stroke_translations[&StrokeId::from("wheel")];
+    assert!((t[0] + 400.0).abs() < 1e-6, "tx: {t:?}");
+    assert!((t[1] + 100.0).abs() < 1e-6, "ty: {t:?}");
+    let tf = out.stroke_translations[&StrokeId::from("fork")];
+    assert!(
+        tf[0].abs() < 1e-9 && tf[1].abs() < 1e-9,
+        "fork anchored: {tf:?}"
+    );
+    assert_eq!(
+        out.statuses[&ConstraintId::from("c1")],
+        ConstraintStatus::Satisfied
+    );
+    assert!(out.stroke_changed.contains(&StrokeId::from("wheel")));
+}

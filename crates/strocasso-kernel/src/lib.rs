@@ -28,7 +28,7 @@ use std::sync::Arc;
 use strocasso_evidence::EvidenceStore;
 use strocasso_fonts::FontMetrics;
 use strocasso_gate::{Gate, GateOutcome};
-use strocasso_solver::{LayoutSolver, Rect, SolveError, SolveOutcome};
+use strocasso_solver::{LayoutSolver, Rect, SolveError, SolveOutcome, MOVE_EPS};
 use strocasso_types::*;
 use strocasso_types::{Event, EventSink, NoopSink};
 
@@ -406,6 +406,28 @@ impl Kernel {
             .map_err(KernelError::Unsupported)
     }
 
+    /// 审稿 P6.4：commit 日志（main 分支历史，回放时间轴用）。
+    pub fn commit_log(&self) -> Vec<CommitId> {
+        self.store.log().to_vec()
+    }
+
+    /// 审稿 P6.4：历史 commit 的渲染输入（快照场景 + 求解后的元素矩形）。
+    /// stroke 几何已含当时平移；元素由约束重新求解。不移动 head（C-17）。
+    pub fn snapshot_for_render(
+        &mut self,
+        commit: &CommitId,
+    ) -> Result<(Scene, BTreeMap<ElementId, Rect>), KernelError> {
+        let (scene, anchors) = self
+            .store
+            .snapshot(commit)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownElement(commit.to_string()))?;
+        let outcome = self
+            .solve_scene(&scene, &anchors, &BTreeMap::new())
+            .map_err(map_solve_err)?;
+        Ok((scene, outcome.values))
+    }
+
     pub fn gate(&self) -> &dyn Gate {
         self.gate.as_ref()
     }
@@ -421,6 +443,30 @@ impl Kernel {
             .unwrap_or_default()
     }
 
+    /// 审稿 P6.1：stroke 刚性平移回写。平移是每次求解增量（px）→ 归一化后叠加到控制点。
+    /// 平移不改变弧长/曲率/控制点数 → economy 不变（无需重推）。
+    fn apply_stroke_translations(
+        scene: &mut Scene,
+        translations: &BTreeMap<StrokeId, [f64; 2]>,
+        canvas: &Canvas,
+    ) {
+        if canvas.w <= 0.0 || canvas.h <= 0.0 {
+            return;
+        }
+        for (sid, [tx, ty]) in translations {
+            if tx.abs() <= MOVE_EPS && ty.abs() <= MOVE_EPS {
+                continue;
+            }
+            if let Some(st) = scene.strokes.get_mut(sid) {
+                let (dx, dy) = (tx / canvas.w, ty / canvas.h);
+                for p in &mut st.geometry.control_points {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
+            }
+        }
+    }
+
     fn solve_scene(
         &self,
         scene: &Scene,
@@ -429,6 +475,8 @@ impl Kernel {
     ) -> Result<SolveOutcome, SolveError> {
         let mut sv = LayoutSolver::new(scene.canvas.clone());
         sv.sync_elements(&scene.elements)?;
+        // 审稿 P6.1：stroke 以平移自由度接入求解（锚点约束）。
+        sv.sync_strokes(&scene.strokes)?;
         for (id, rect) in seed {
             if scene.elements.contains_key(id) {
                 sv.seed_values(id, rect)?;
@@ -437,6 +485,9 @@ impl Kernel {
         for id in anchors {
             if scene.elements.contains_key(id) {
                 sv.set_anchor(id, true)?;
+            } else if scene.strokes.contains_key(&StrokeId::from(id.0.clone())) {
+                // 审稿 P6.1：stroke 锚定。
+                sv.set_anchor_stroke(&StrokeId::from(id.0.clone()), true)?;
             }
         }
         for c in scene.constraints.values() {
@@ -528,6 +579,9 @@ impl Kernel {
                 .solve_scene(&working, &working_anchors, &outcome.values)
                 .map_err(map_solve_err)?;
         }
+        // 审稿 P6.1：stroke 刚性平移回写控制点（几何即内容；平移不改变 economy）。
+        let canvas = working.canvas.clone();
+        Self::apply_stroke_translations(&mut working, &outcome.stroke_translations, &canvas);
         // 提交（head CAS）。
         self.tx_counter += 1;
         let tx_id = TxId::from(format!("tx_{:04}", self.tx_counter));
@@ -559,12 +613,18 @@ impl Kernel {
                 outcome.underdetermined.join(", ")
             ));
         }
-        let moved_by_solver: Vec<String> = outcome
+        let mut moved_by_solver: Vec<String> = outcome
             .changed
             .iter()
             .filter(|(id, _)| !fx.touched.contains(id))
             .map(|(id, a)| format!("{id}.{}", a.as_str()))
             .collect();
+        // 审稿 P6.1：被动移动的 stroke（过滤本事务触碰者）。
+        for sid in &outcome.stroke_changed {
+            if !fx.touched.contains(&ElementId::from(sid.0.clone())) {
+                moved_by_solver.push(format!("{sid}.translate"));
+            }
+        }
         let affected_regions: Vec<String> = outcome
             .changed
             .iter()
@@ -584,13 +644,15 @@ impl Kernel {
             diff: Diff {
                 added: fx.added,
                 removed: fx.removed,
-                moved: outcome
-                    .changed
-                    .iter()
-                    .map(|(id, _)| id.to_string())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect(),
+                moved: {
+                    let mut m: BTreeSet<String> = outcome
+                        .changed
+                        .iter()
+                        .map(|(id, _)| id.to_string())
+                        .collect();
+                    m.extend(outcome.stroke_changed.iter().map(|id| id.to_string()));
+                    m.into_iter().collect()
+                },
                 affected_regions: affected_regions.clone(),
             },
             solver_facts: SolverFacts {
@@ -715,6 +777,8 @@ impl Kernel {
             underdetermined: vec![],
             statuses: BTreeMap::new(),
             violated: vec![],
+            stroke_translations: BTreeMap::new(),
+            stroke_changed: vec![],
         });
         self.rebuild_index();
         describe::build(

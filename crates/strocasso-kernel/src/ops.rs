@@ -631,15 +631,29 @@ pub fn execute(
                 scene.constraints.remove(&ConstraintId::from(id.clone()));
             }
             Op::Anchor { id, anchored } => {
-                mark_detached(scene, id);
                 let eid = ElementId::from(id.clone());
-                if !scene.elements.contains_key(&eid) {
-                    return Err(KernelError::UnknownElement(id.clone()));
-                }
-                if anchored.unwrap_or(true) {
-                    anchors.insert(eid);
+                let sid = StrokeId::from(id.clone());
+                if scene.elements.contains_key(&eid) {
+                    mark_detached(scene, id);
+                    if anchored.unwrap_or(true) {
+                        anchors.insert(eid);
+                    } else {
+                        anchors.remove(&eid);
+                    }
+                } else if let Some(st) = scene.strokes.get_mut(&sid) {
+                    // 审稿 P6.1：stroke 锚定（提升平移 stay 为 strong，作固定参考）；
+                    // 图元锚定后 detached。anchors 集复用 ElementId 命名空间持久化。
+                    if st.primitive.is_some() {
+                        st.detached = true;
+                    }
+                    if anchored.unwrap_or(true) {
+                        anchors.insert(eid.clone());
+                    } else {
+                        anchors.remove(&eid);
+                    }
+                    fx.touched.insert(eid);
                 } else {
-                    anchors.remove(&eid);
+                    return Err(KernelError::UnknownElement(id.clone()));
                 }
             }
             Op::Resize { id, w, h } => {

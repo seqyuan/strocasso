@@ -182,13 +182,30 @@ fn forward_or_fail(store: &std::path::Path, req: Forward, e: KernelError) -> ! {
     fail(e.to_json())
 }
 
-/// B0 仪器选择：STROCASSO_CRITIC=sidecar → Python sidecar（CLIP 内环/VLM 外环）；
-/// 缺省 stub（诚实占位，仪器串含 stub）。HF 缓存落 store 下（大盘，home 零写入）。
+/// B0 仪器选择（审稿 P6.3 自动探测）。STROCASSO_CRITIC=sidecar/stub 显式指定；
+/// 缺省自动：显式配置的 sidecar python（STROCASSO_SIDECAR_PYTHON）+ 脚本均在 → sidecar，
+/// 否则 stub（诚实占位，仪器串含 stub，并 eprintln 显式标注）。
+///
+/// HF 缓存落 store 下（大盘，home 零写入）。
 fn critic_backend(store: &std::path::Path) -> Arc<dyn strocasso_types::CriticBackend> {
-    if std::env::var("STROCASSO_CRITIC").as_deref() == Ok("sidecar") {
-        let python = std::env::var("STROCASSO_SIDECAR_PYTHON").unwrap_or_else(|_| "python3".into());
-        let script = std::env::var("STROCASSO_SIDECAR_SCRIPT")
-            .unwrap_or_else(|_| "sidecar/critic.py".into());
+    let mode = std::env::var("STROCASSO_CRITIC").ok();
+    let script =
+        std::env::var("STROCASSO_SIDECAR_SCRIPT").unwrap_or_else(|_| "sidecar/critic.py".into());
+    let python_env = std::env::var("STROCASSO_SIDECAR_PYTHON").ok();
+    let use_sidecar = match mode.as_deref() {
+        Some("sidecar") => true,
+        Some("stub") => false,
+        _ => {
+            let script_ok = std::path::Path::new(&script).exists();
+            let python_ok = python_env
+                .as_ref()
+                .map(|p| std::path::Path::new(p).exists())
+                .unwrap_or(false);
+            script_ok && python_ok
+        }
+    };
+    if use_sidecar {
+        let python = python_env.unwrap_or_else(|| "python3".into());
         let mut sc = strocasso_jobs::sidecar::SidecarCritic::new(python, script);
         if std::env::var("HF_HOME").is_err() {
             sc = sc.with_env("HF_HOME", store.join("cache/hf").display().to_string());
@@ -198,6 +215,7 @@ fn critic_backend(store: &std::path::Path) -> Arc<dyn strocasso_types::CriticBac
         }
         Arc::new(sc)
     } else {
+        // 缺省 stub：仪器串含 stub（C-02 诚实占位，报告内显式标注）。
         Arc::new(strocasso_types::StubCritic)
     }
 }

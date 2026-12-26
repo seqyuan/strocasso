@@ -473,6 +473,42 @@ impl Stroke {
             "brush": self.brush,
         }))
     }
+
+    /// 审稿 P6.1：控制点包围盒（px）。空点列 → 零盒。约束寻址与求解基准。
+    pub fn bbox_px(&self, canvas: &Canvas) -> [f64; 4] {
+        let pts = &self.geometry.control_points;
+        if pts.is_empty() {
+            return [0.0; 4];
+        }
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for [x, y] in pts {
+            let (px, py) = (x * canvas.w, y * canvas.h);
+            x0 = x0.min(px);
+            y0 = y0.min(py);
+            x1 = x1.max(px);
+            y1 = y1.max(py);
+        }
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
+    /// 审稿 P6.1：锚点（px）。center/first/last/四角。未知锚点 → None。
+    /// 约束「轮心=后叉端点」即 coincide(subject_anchor=center, object_anchor=last)。
+    pub fn anchor_px(&self, name: &str, canvas: &Canvas) -> Option<[f64; 2]> {
+        let [bx, by, bw, bh] = self.bbox_px(canvas);
+        let pts = &self.geometry.control_points;
+        let scale = |[x, y]: &[f64; 2]| [x * canvas.w, y * canvas.h];
+        match name {
+            "center" => Some([bx + bw / 2.0, by + bh / 2.0]),
+            "first" => pts.first().map(scale),
+            "last" => pts.last().map(scale),
+            "tl" | "top_left" => Some([bx, by]),
+            "tr" | "top_right" => Some([bx + bw, by]),
+            "bl" | "bottom_left" => Some([bx, by + bh]),
+            "br" | "bottom_right" => Some([bx + bw, by + bh]),
+            _ => None,
+        }
+    }
 }
 
 #[derive(
@@ -486,9 +522,10 @@ pub enum Priority {
     Weak,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintStatus {
+    #[default]
     Satisfied,
     Violated,
     Conflicted,

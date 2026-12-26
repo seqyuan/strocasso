@@ -88,6 +88,9 @@ pub struct StrokeView {
     pub parent: Option<String>,
     #[serde(default)]
     pub layer: String,
+    /// 审稿 P6.1：subject 为本 stroke 的约束状态折叠（可操控构图）。
+    #[serde(default)]
+    pub constraint_status: ConstraintStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

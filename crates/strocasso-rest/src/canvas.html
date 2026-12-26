@@ -23,6 +23,11 @@
     <button onclick="loadReqs()">闸门请求</button>
     <label><input type="checkbox" id="wf" onchange="draw()"> 线框叠加</label>
     <div id="paintstate">画面: 等待首次成像…</div>
+    <div id="replaybox" style="margin:6px 0;">
+      <label>回放 <input type="range" id="timeline" min="0" max="0" value="0" style="width:150px;vertical-align:middle;"></label>
+      <span id="tl_label" style="font-size:11px;">—</span>
+      <button onclick="live()">回到最新</button>
+    </div>
     <div id="reqs"></div>
     <h4>事件流（WS）</h4>
     <div id="log"></div>
@@ -34,6 +39,8 @@ const DISPLAY_W = 720;
 let W = 1200, H = 800, SCALE = DISPLAY_W / W;
 let elements = [], drag = null, ghosts = {};
 let baseImg = null, imgMode = null, imgCommit = null;
+// 审稿 P6.4：回放时间轴。replayCommit 非 null 时暂停自动 head 成像。
+let commits = [], replayCommit = null;
 
 function log(m) {
   const d = document.getElementById('log');
@@ -53,9 +60,51 @@ async function refresh() {
     SCALE = DISPLAY_W / W;
   }
   elements = d.elements.filter(e => e.visibility === 'visible');
-  imgCommit = d.commit;
+  if (replayCommit === null) imgCommit = d.commit;
   draw(); badge();
 }
+// 审稿 P6.4：commit 日志 → 时间轴。
+async function loadCommits() {
+  const j = await (await fetch('/commits')).json();
+  commits = j.commits || [];
+  const tl = document.getElementById('timeline');
+  tl.max = Math.max(0, commits.length - 1);
+  if (replayCommit === null) tl.value = tl.max;
+  tlLabel();
+}
+function tlLabel() {
+  const tl = document.getElementById('timeline');
+  const idx = Number(tl.value);
+  document.getElementById('tl_label').textContent = commits.length
+    ? (commits[idx] + ' (' + (idx + 1) + '/' + commits.length + ')') : '—';
+}
+async function renderCommit(commit) {
+  const j = await (await fetch('/render', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({mode: 'formal', commit})})).json();
+  if (!j.job_id) { log('replay render 拒绝: ' + JSON.stringify(j)); return; }
+  for (let i = 0; i < 150; i++) {
+    const s = await (await fetch('/jobs/' + j.job_id)).json();
+    const st = s.job && s.job.status;
+    if (st === 'succeeded' && s.result && s.result.png_base64) {
+      const img = new Image();
+      img.onload = () => { baseImg = img; imgMode = 'replay'; imgCommit = commit; draw(); badge(); };
+      img.src = 'data:image/png;base64,' + s.result.png_base64; break;
+    }
+    if (st === 'failed' || st === 'cancelled') { log('replay ' + st); break; }
+    await sleep(80);
+  }
+}
+function live() {
+  replayCommit = null;
+  const tl = document.getElementById('timeline'); tl.value = tl.max;
+  refresh(); scheduleRender('formal');
+}
+document.getElementById('timeline').addEventListener('input', async ev => {
+  const idx = Number(ev.target.value);
+  replayCommit = commits[idx] || null;
+  tlLabel();
+  if (replayCommit) await renderCommit(replayCommit);
+});
 function draw() {
   ctx.clearRect(0, 0, W, H);
   if (baseImg) ctx.drawImage(baseImg, 0, 0, W, H);
@@ -92,6 +141,7 @@ function pokeIdle() {
   idleTimer = setTimeout(() => scheduleRender('formal'), 600);
 }
 async function pumpRender() {
+  if (replayCommit !== null) { pendingMode = null; return; } // 回放中不自动覆盖 head
   if (rendering || !pendingMode) return;
   rendering = true;
   const mode = pendingMode; pendingMode = null;
@@ -186,12 +236,12 @@ const ws = new WebSocket(`ws://${location.host}/events`);
 ws.onmessage = m => {
   const e = JSON.parse(m.data);
   log('WS ' + m.data.slice(0, 120));
-  if (e.event === 'committed') { refresh(); scheduleRender('draft'); pokeIdle(); }
+  if (e.event === 'committed') { refresh(); loadCommits(); if (replayCommit === null) { scheduleRender('draft'); pokeIdle(); } }
   if (e.event === 'gesture_preview') { ghosts[e.gesture_id] = {rect: e.rect}; draw(); }
   if (e.event === 'gesture_ended') { delete ghosts[e.gesture_id]; draw(); }
 };
 ws.onclose = () => log('WS 断开：实时成像停用，手动刷新仍可用');
-refresh().then(() => { scheduleRender('draft'); pokeIdle(); });
+refresh().then(() => { loadCommits(); scheduleRender('draft'); pokeIdle(); });
 </script>
 </body>
 </html>

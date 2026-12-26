@@ -61,6 +61,7 @@ pub fn router(state: RestState) -> Router {
         .route("/gestures/end", post(gesture_end))
         .route("/gestures/cancel", post(gesture_cancel))
         .route("/render", post(render_job))
+        .route("/commits", get(commits))
         .route("/mutations", post(mutation_job))
         .route("/jobs/{id}", get(job_status))
         .route("/events", get(ws_events))
@@ -298,24 +299,40 @@ async fn gesture_cancel(State(s): State<RestState>, Json(b): Json<GidBody>) -> i
 struct RenderBody {
     #[serde(default = "default_mode")]
     mode: String,
+    /// 审稿 P6.4：回放——指定历史 commit；缺省 head。
+    #[serde(default)]
+    commit: Option<String>,
 }
 fn default_mode() -> String {
     "formal".into()
 }
 
+/// 审稿 P6.4：commit 日志（回放时间轴）。
+async fn commits(State(s): State<RestState>) -> impl IntoResponse {
+    let k = s.kernel.lock().await;
+    Json(json!({"commits": k.commit_log(), "head": k.head()}))
+}
+
 async fn render_job(State(s): State<RestState>, Json(b): Json<RenderBody>) -> impl IntoResponse {
     let (scene, values) = {
         let mut k = s.kernel.lock().await;
-        let d = k.describe(Lod::Full, false);
-        let values: std::collections::BTreeMap<ElementId, Rect> = d
-            .elements
-            .iter()
-            .map(|e| {
-                let [x, y, w, h] = e.bbox_px;
-                (e.id.clone(), Rect { x, y, w, h })
-            })
-            .collect();
-        (k.scene().clone(), values)
+        if let Some(c) = &b.commit {
+            match k.snapshot_for_render(&strocasso_types::CommitId::from(c.clone())) {
+                Ok(sv) => sv,
+                Err(e) => return Json(e.to_json()),
+            }
+        } else {
+            let d = k.describe(Lod::Full, false);
+            let values: std::collections::BTreeMap<ElementId, Rect> = d
+                .elements
+                .iter()
+                .map(|e| {
+                    let [x, y, w, h] = e.bbox_px;
+                    (e.id.clone(), Rect { x, y, w, h })
+                })
+                .collect();
+            (k.scene().clone(), values)
+        }
     };
     let renderer = s.renderer.clone();
     let mode = match b.mode.as_str() {

@@ -367,3 +367,72 @@ async fn rest_preview_critique_describe_computed() {
         .unwrap();
     assert!(c.get("error").is_none(), "critique: {c}");
 }
+
+/// 审稿 P6.4：/commits 日志 + 按历史 commit 渲染（回放）。
+#[tokio::test]
+async fn rest_replay_commits_and_render_at() {
+    let (base, _dir) = setup().await;
+    let client = reqwest::Client::new();
+    for id in ["el_a", "el_b"] {
+        let r: Value = client
+            .post(format!("{base}/apply_ops"))
+            .json(&json!({"actor":"a","ops":[
+                {"op":"add_element","id":id,"role":"box","type":"shape",
+                 "size":{"w":100,"h":100},"at":{"x":10,"y":10}}]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(r["status"], "committed");
+    }
+    let c: Value = client
+        .get(format!("{base}/commits"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let commits = c["commits"].as_array().unwrap();
+    assert!(commits.len() >= 3, "root + 2 commits: {c}");
+    let first = commits[0].as_str().unwrap();
+    let j: Value = client
+        .post(format!("{base}/render"))
+        .json(&json!({"mode":"formal","commit":first}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let jid = j["job_id"].as_str().unwrap();
+    let mut png = None;
+    for _ in 0..100 {
+        let s: Value = client
+            .get(format!("{base}/jobs/{jid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if s["job"]["status"] == "succeeded" {
+            png = s["result"]["png_base64"].as_str().map(|x| x.to_string());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(png.is_some(), "render at commit produced png");
+    let e: Value = client
+        .post(format!("{base}/render"))
+        .json(&json!({"commit":"cm_nope"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(e.get("error").is_some(), "unknown commit rejected");
+}

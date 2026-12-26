@@ -276,6 +276,25 @@ pub fn build(
                         formula: ECONOMY_FORMULA.into(),
                     },
                 );
+                // 审稿 P6.1：subject 为本 stroke 的约束状态折叠。
+                let cstat = scene
+                    .constraints
+                    .values()
+                    .filter(|c| c.subject == st.id.0)
+                    .map(|c| {
+                        outcome
+                            .statuses
+                            .get(&c.id)
+                            .copied()
+                            .unwrap_or(ConstraintStatus::Satisfied)
+                    })
+                    .fold(ConstraintStatus::Satisfied, |acc, s| {
+                        if s == ConstraintStatus::Violated {
+                            ConstraintStatus::Violated
+                        } else {
+                            acc
+                        }
+                    });
                 StrokeView {
                     id: st.id.clone(),
                     declared_candidates: st
@@ -300,6 +319,7 @@ pub fn build(
                     z: st.z,
                     parent: st.parent.as_ref().map(|p| p.0.clone()),
                     layer: st.layer.clone(),
+                    constraint_status: cstat,
                 }
             })
             .collect()

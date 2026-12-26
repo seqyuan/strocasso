@@ -1898,3 +1898,110 @@ fn p5_describe_stroke_summary() {
     assert!(d.metric_sources.contains_key("st_d.bbox_norm"));
     assert!(d.layout_summary.contains("1 条笔触"));
 }
+
+/// 审稿 P6.1：coincide 约束移动 stroke（轮心=后叉端点）；economy 平移不变；
+/// 参考 stroke 锚定不动（C-13）；describe 暴露约束状态。
+#[test]
+fn p6_coincide_moves_stroke_economy_invariant() {
+    let mut k = kernel(); // canvas 1200×800
+    k.apply_ops(
+        "a",
+        "draw",
+        vec![
+            op(json!({"op":"add_stroke","coordinate_space":"px","stroke":{"id":"fork",
+                "geometry":{"type":"polyline","control_points":[[100,100],[200,300]],"closure":"open"}}})),
+            op(json!({"op":"add_stroke","coordinate_space":"px","stroke":{"id":"wheel",
+                "geometry":{"type":"polyline","control_points":[[550,350],[650,350],[650,450],[550,450]],"closure":"closed"}}})),
+            op(json!({"op":"anchor","id":"fork"})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    let wheel_econ_before = k.scene().strokes[&StrokeId::from("wheel")]
+        .economy_cost
+        .total;
+    let fork_pts_before = k.scene().strokes[&StrokeId::from("fork")]
+        .geometry
+        .control_points
+        .clone();
+    // coincide: wheel.center = fork.last
+    let r = k
+        .apply_ops(
+            "a",
+            "attach",
+            vec![op(
+                json!({"op":"set_constraint","id":"c_attach","subject":"wheel",
+                "type":"coincide","object":"fork",
+                "params":{"subject_anchor":"center","object_anchor":"last"},"priority":"required"}),
+            )],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(r.status, TxStatus::Committed);
+    let canvas = k.scene().canvas.clone();
+    let wheel = &k.scene().strokes[&StrokeId::from("wheel")];
+    let bb = wheel.bbox_px(&canvas);
+    let cx = bb[0] + bb[2] / 2.0;
+    let cy = bb[1] + bb[3] / 2.0;
+    assert!((cx - 200.0).abs() < 1e-3, "wheel center x: {cx}");
+    assert!((cy - 300.0).abs() < 1e-3, "wheel center y: {cy}");
+    // 平移不改变 economy
+    assert!((wheel.economy_cost.total - wheel_econ_before).abs() < 1e-9);
+    // fork 锚定不动
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("fork")]
+            .geometry
+            .control_points,
+        fork_pts_before
+    );
+    let d = k.describe(Lod::Full, false);
+    let wv = d
+        .strokes
+        .iter()
+        .find(|s| s.id == StrokeId::from("wheel"))
+        .unwrap();
+    assert_eq!(wv.constraint_status, ConstraintStatus::Satisfied);
+}
+
+/// 审稿 P6.1：未触碰 stroke 稳定（C-13）——编辑无关 stroke 不引起其他 stroke 被动移动。
+#[test]
+fn p6_untouched_stroke_stable() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "draw",
+        vec![
+            op(json!({"op":"add_stroke","coordinate_space":"px","stroke":{"id":"s_a",
+                "geometry":{"type":"polyline","control_points":[[100,100],[200,200]],"closure":"open"}}})),
+            op(json!({"op":"add_stroke","coordinate_space":"px","stroke":{"id":"s_b",
+                "geometry":{"type":"polyline","control_points":[[400,400],[500,500]],"closure":"open"}}})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+    let b_before = k.scene().strokes[&StrokeId::from("s_b")]
+        .geometry
+        .control_points
+        .clone();
+    // 编辑 s_a 几何 → s_b 不受影响
+    k.apply_ops(
+        "a",
+        "edit",
+        vec![op(
+            json!({"op":"set_stroke_geometry","id":"s_a","coordinate_space":"px",
+            "control_points":[[150,150],[250,250]]}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("s_b")]
+            .geometry
+            .control_points,
+        b_before
+    );
+}

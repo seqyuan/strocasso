@@ -10,7 +10,7 @@
 //! no_overlap / must_not_occlude 非线性（析取），A0 为解后几何检查，报告 violated，
 //! 不作为求解器约束（v2 考虑分区求解）。
 
-use crate::expr::{parse_expr, Affine, Attr, ParseCtx, VarRef};
+use crate::expr::{parse_expr, Affine, Attr, ParseCtx, StrokeGeom, StrokeTrans, VarRef};
 use crate::SolveError;
 use cassowary::strength::{MEDIUM, REQUIRED, STRONG, WEAK};
 use cassowary::{
@@ -20,7 +20,8 @@ use cassowary::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use strocasso_types::{
-    Canvas, Constraint, ConstraintId, ConstraintStatus, Element, ElementId, Priority,
+    Canvas, Constraint, ConstraintId, ConstraintStatus, Element, ElementId, Priority, Stroke,
+    StrokeId,
 };
 
 pub const SOLVER_RULES: &str = "solver_rules_v1";
@@ -38,6 +39,10 @@ pub struct SolveOutcome {
     pub underdetermined: Vec<String>,
     pub statuses: BTreeMap<ConstraintId, ConstraintStatus>,
     pub violated: Vec<ConstraintId>,
+    /// 审稿 P6.1：stroke 刚性平移增量（px）。kernel 回写控制点；几何已含先前位移，
+    /// 每次求解从 0 起算 → 未触碰 stroke 不动（C-13）。
+    pub stroke_translations: BTreeMap<StrokeId, [f64; 2]>,
+    pub stroke_changed: Vec<StrokeId>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +86,22 @@ struct LinearItem {
     op: RelationalOperator,
 }
 
+/// 审稿 P6.1：stroke 平移变量（tx,ty）。锚点 = 基准 + 平移。
+#[derive(Clone, Copy)]
+struct StrokeVars {
+    tx: Variable,
+    ty: Variable,
+}
+
+impl StrokeVars {
+    fn new() -> Self {
+        Self {
+            tx: Variable::new(),
+            ty: Variable::new(),
+        }
+    }
+}
+
 enum CheckKind {
     NoOverlap,
     MustNotOcclude,
@@ -114,6 +135,11 @@ pub struct LayoutSolver {
     registered: BTreeMap<ConstraintId, Registered>,
     anchors: BTreeSet<ElementId>,
     last: BTreeMap<ElementId, Rect>,
+    /// 审稿 P6.1：stroke 平移变量/几何基准/锚定/上次平移。
+    stroke_vars: BTreeMap<StrokeId, StrokeVars>,
+    stroke_base: BTreeMap<StrokeId, StrokeGeom>,
+    stroke_anchors: BTreeSet<StrokeId>,
+    last_stroke: BTreeMap<StrokeId, [f64; 2]>,
 }
 
 fn strength(p: Priority) -> f64 {
@@ -134,6 +160,10 @@ impl LayoutSolver {
             registered: BTreeMap::new(),
             anchors: BTreeSet::new(),
             last: BTreeMap::new(),
+            stroke_vars: BTreeMap::new(),
+            stroke_base: BTreeMap::new(),
+            stroke_anchors: BTreeSet::new(),
+            last_stroke: BTreeMap::new(),
         }
     }
 
@@ -176,6 +206,16 @@ impl LayoutSolver {
                     reference: r.label(),
                 }
             }),
+            VarRef::Stroke(id, a) => self
+                .last_stroke
+                .get(id)
+                .map(|t| match a {
+                    StrokeTrans::Tx => t[0],
+                    StrokeTrans::Ty => t[1],
+                })
+                .ok_or_else(|| SolveError::UnknownReference {
+                    reference: r.label(),
+                }),
         }
     }
 
@@ -202,6 +242,22 @@ impl LayoutSolver {
                             reference: r.label(),
                         })?
                         .get(*attr);
+                    terms.push(Term {
+                        variable: v,
+                        coefficient: *c,
+                    });
+                }
+                VarRef::Stroke(id, a) => {
+                    let vs =
+                        self.stroke_vars
+                            .get(id)
+                            .ok_or_else(|| SolveError::UnknownReference {
+                                reference: r.label(),
+                            })?;
+                    let v = match a {
+                        StrokeTrans::Tx => vs.tx,
+                        StrokeTrans::Ty => vs.ty,
+                    };
                     terms.push(Term {
                         variable: v,
                         coefficient: *c,
@@ -260,6 +316,105 @@ impl LayoutSolver {
                 self.vars.insert(id.clone(), vs);
                 self.last.insert(id.clone(), Rect::default());
             }
+        }
+        Ok(())
+    }
+
+    /// 审稿 P6.1：同步 stroke 集合。每个 stroke 建平移变量 (tx,ty) + 弱 stay（suggest 0）；
+    /// 几何基准（bbox + 锚点 px）从当前几何计算。平移是每次求解增量，几何已含先前位移。
+    pub fn sync_strokes(&mut self, strokes: &BTreeMap<StrokeId, Stroke>) -> Result<(), SolveError> {
+        for reg in self.registered.values() {
+            for r in &reg.refs {
+                if let VarRef::Stroke(id, _) = r {
+                    if !strokes.contains_key(id) {
+                        return Err(SolveError::UnknownReference {
+                            reference: r.label(),
+                        });
+                    }
+                }
+            }
+        }
+        let removed: Vec<StrokeId> = self
+            .stroke_vars
+            .keys()
+            .filter(|id| !strokes.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in removed {
+            if let Some(vs) = self.stroke_vars.remove(&id) {
+                for v in [vs.tx, vs.ty] {
+                    if self.solver.has_edit_variable(&v) {
+                        let _ = self.solver.remove_edit_variable(v);
+                    }
+                }
+            }
+            self.stroke_base.remove(&id);
+            self.last_stroke.remove(&id);
+            self.stroke_anchors.remove(&id);
+        }
+        for (id, st) in strokes {
+            let mut anchors = BTreeMap::new();
+            for name in ["center", "first", "last", "tl", "tr", "bl", "br"] {
+                if let Some(p) = st.anchor_px(name, &self.canvas) {
+                    anchors.insert(name.to_string(), p);
+                }
+            }
+            let geom = StrokeGeom {
+                bbox: st.bbox_px(&self.canvas),
+                anchors,
+            };
+            self.stroke_base.insert(id.clone(), geom);
+            if !self.stroke_vars.contains_key(id) {
+                let vs = StrokeVars::new();
+                let s = self.stroke_stay_strength(id);
+                for v in [vs.tx, vs.ty] {
+                    self.solver
+                        .add_edit_variable(v, s)
+                        .map_err(|e| SolveError::Internal(format!("{e:?}")))?;
+                    self.solver
+                        .suggest_value(v, 0.0)
+                        .map_err(|e| SolveError::Internal(format!("{e:?}")))?;
+                }
+                self.stroke_vars.insert(id.clone(), vs);
+                self.last_stroke.insert(id.clone(), [0.0, 0.0]);
+            }
+        }
+        Ok(())
+    }
+
+    fn stroke_stay_strength(&self, id: &StrokeId) -> f64 {
+        if self.stroke_anchors.contains(id) {
+            STRONG
+        } else {
+            WEAK
+        }
+    }
+
+    /// 审稿 P6.1：stroke 锚定（提升平移 stay 为 strong，抵抗被动移动）。
+    pub fn set_anchor_stroke(&mut self, id: &StrokeId, anchored: bool) -> Result<(), SolveError> {
+        if !self.stroke_vars.contains_key(id) {
+            return Err(SolveError::UnknownReference {
+                reference: id.to_string(),
+            });
+        }
+        if anchored {
+            self.stroke_anchors.insert(id.clone());
+        } else {
+            self.stroke_anchors.remove(id);
+        }
+        let s = self.stroke_stay_strength(id);
+        let vs = self.stroke_vars[id];
+        for v in [vs.tx, vs.ty] {
+            let cur = self.solver.get_value(v);
+            if self.solver.has_edit_variable(&v) {
+                let _ = self.solver.remove_edit_variable(v);
+            }
+            self.solver
+                .add_edit_variable(v, s)
+                .map_err(|e| SolveError::Internal(format!("{e:?}")))?;
+            self.solver
+                .suggest_value(v, cur)
+                .map_err(|e| SolveError::Internal(format!("{e:?}")))?;
         }
         Ok(())
     }
@@ -588,6 +743,20 @@ impl LayoutSolver {
             }
         }
 
+        // 审稿 P6.1：stroke 平移增量（px）。几何已含先前位移，每次从 0 起算（C-13）。
+        let mut stroke_translations = BTreeMap::new();
+        let mut stroke_changed = Vec::new();
+        for (id, vs) in &self.stroke_vars {
+            let t = [self.solver.get_value(vs.tx), self.solver.get_value(vs.ty)];
+            if let Some(old) = self.last_stroke.get(id) {
+                if (t[0] - old[0]).abs() > MOVE_EPS || (t[1] - old[1]).abs() > MOVE_EPS {
+                    stroke_changed.push(id.clone());
+                }
+            }
+            stroke_translations.insert(id.clone(), t);
+        }
+        self.last_stroke = stroke_translations.clone();
+
         let constrained: BTreeSet<VarRef> = self
             .registered
             .values()
@@ -642,6 +811,8 @@ impl LayoutSolver {
             underdetermined,
             statuses,
             violated,
+            stroke_translations,
+            stroke_changed,
         })
     }
 
@@ -680,16 +851,26 @@ impl LayoutSolver {
         elements: &BTreeMap<ElementId, Element>,
     ) -> Result<Compiled, SolveError> {
         let subject = ElementId::from(c.subject.clone());
+        let ctx = ParseCtx {
+            canvas: &self.canvas,
+            subject: &subject,
+            elements,
+            strokes: &self.stroke_base,
+        };
+        // 审稿 P6.1：coincide（点重合）支持元素/stroke 混合 subject/object。
+        if c.kind == "coincide" {
+            return self.compile_coincide(c, &ctx);
+        }
+        // 审稿 P6.1：stroke subject（bbox 刚性平移）。
+        let sid = StrokeId::from(c.subject.clone());
+        if self.stroke_vars.contains_key(&sid) {
+            return self.compile_stroke_subject(c, &sid, &ctx);
+        }
         if !self.vars.contains_key(&subject) {
             return Err(SolveError::UnknownReference {
                 reference: c.subject.clone(),
             });
         }
-        let ctx = ParseCtx {
-            canvas: &self.canvas,
-            subject: &subject,
-            elements,
-        };
         let mut items: Vec<(Affine, RelationalOperator)> = Vec::new();
         let mut checks = Vec::new();
         let mut defines: Vec<VarRef> = Vec::new();
@@ -896,6 +1077,232 @@ impl LayoutSolver {
         Ok(Compiled {
             items,
             checks,
+            defines,
+            refs,
+        })
+    }
+
+    /// 审稿 P6.1：点锚点 → 仿射式 (x,y)。stroke = 基准 + 平移；元素 = rect 变量组合。
+    fn point_affine(&self, id: &str, anchor: &str) -> Result<(Affine, Affine), SolveError> {
+        let sid = StrokeId::from(id);
+        if let Some(g) = self.stroke_base.get(&sid) {
+            let p = g
+                .anchors
+                .get(anchor)
+                .ok_or_else(|| SolveError::Unsupported {
+                    kind: "coincide".into(),
+                    hint: format!("unknown stroke anchor '{anchor}'"),
+                })?;
+            let mut ax = Affine::single(VarRef::Stroke(sid.clone(), StrokeTrans::Tx), 1.0);
+            ax.constant = p[0];
+            let mut ay = Affine::single(VarRef::Stroke(sid.clone(), StrokeTrans::Ty), 1.0);
+            ay.constant = p[1];
+            return Ok((ax, ay));
+        }
+        let eid = ElementId::from(id);
+        if !self.vars.contains_key(&eid) {
+            return Err(SolveError::UnknownReference {
+                reference: id.to_string(),
+            });
+        }
+        let x = VarRef::Elem(eid.clone(), Attr::X);
+        let y = VarRef::Elem(eid.clone(), Attr::Y);
+        let w = VarRef::Elem(eid.clone(), Attr::W);
+        let h = VarRef::Elem(eid.clone(), Attr::H);
+        let (mut ax, mut ay) = (Affine::default(), Affine::default());
+        match anchor {
+            "center" | "first" | "last" => {
+                ax.terms.insert(x, 1.0);
+                ax.terms.insert(w, 0.5);
+                ay.terms.insert(y, 1.0);
+                ay.terms.insert(h, 0.5);
+            }
+            "tl" => {
+                ax.terms.insert(x, 1.0);
+                ay.terms.insert(y, 1.0);
+            }
+            "tr" => {
+                ax.terms.insert(x, 1.0);
+                ax.terms.insert(w, 1.0);
+                ay.terms.insert(y, 1.0);
+            }
+            "bl" => {
+                ax.terms.insert(x, 1.0);
+                ay.terms.insert(y, 1.0);
+                ay.terms.insert(h, 1.0);
+            }
+            "br" => {
+                ax.terms.insert(x, 1.0);
+                ax.terms.insert(w, 1.0);
+                ay.terms.insert(y, 1.0);
+                ay.terms.insert(h, 1.0);
+            }
+            _ => {
+                return Err(SolveError::Unsupported {
+                    kind: "coincide".into(),
+                    hint: format!("unknown anchor '{anchor}'"),
+                })
+            }
+        }
+        Ok((ax, ay))
+    }
+
+    /// 审稿 P6.1：subject 自由度（stroke 平移 / 元素 x,y）——环检测 defines 边。
+    fn subject_dof(&self, id: &str) -> Vec<VarRef> {
+        let sid = StrokeId::from(id);
+        if self.stroke_vars.contains_key(&sid) {
+            return vec![
+                VarRef::Stroke(sid.clone(), StrokeTrans::Tx),
+                VarRef::Stroke(sid, StrokeTrans::Ty),
+            ];
+        }
+        let eid = ElementId::from(id);
+        if self.vars.contains_key(&eid) {
+            return vec![
+                VarRef::Elem(eid.clone(), Attr::X),
+                VarRef::Elem(eid, Attr::Y),
+            ];
+        }
+        vec![]
+    }
+
+    /// 审稿 P6.1：coincide——subject_anchor + (dx,dy) = object_anchor。元素/stroke 混合。
+    /// 「轮心=后叉端点」= coincide(subject=wheel, subject_anchor=center, object=fork, object_anchor=last)。
+    fn compile_coincide(&self, c: &Constraint, ctx: &ParseCtx<'_>) -> Result<Compiled, SolveError> {
+        let sa = c
+            .params
+            .get("subject_anchor")
+            .and_then(Value::as_str)
+            .unwrap_or("center");
+        let oa = c
+            .params
+            .get("object_anchor")
+            .and_then(Value::as_str)
+            .unwrap_or("center");
+        let obj = c.object.clone().ok_or_else(|| SolveError::Unsupported {
+            kind: "coincide".into(),
+            hint: "requires object".into(),
+        })?;
+        let (sx, sy) = self.point_affine(&c.subject, sa)?;
+        let (ox, oy) = self.point_affine(&obj, oa)?;
+        let dx = self
+            .param_affine(&c.params, "dx", ctx)?
+            .unwrap_or(Affine::constant(0.0));
+        let dy = self
+            .param_affine(&c.params, "dy", ctx)?
+            .unwrap_or(Affine::constant(0.0));
+        let mut ax = sx;
+        ax.add(&ox, -1.0);
+        ax.add(&dx, 1.0);
+        let mut ay = sy;
+        ay.add(&oy, -1.0);
+        ay.add(&dy, 1.0);
+        let items = vec![
+            (ax, RelationalOperator::Equal),
+            (ay, RelationalOperator::Equal),
+        ];
+        let defines = self.subject_dof(&c.subject);
+        let refs = items
+            .iter()
+            .flat_map(|(a, _)| a.terms.keys().cloned())
+            .collect();
+        Ok(Compiled {
+            items,
+            checks: vec![],
+            defines,
+            refs,
+        })
+    }
+
+    /// 审稿 P6.1：stroke subject（bbox 刚性平移）——relative_to/absolute/align_left/align_top。
+    fn compile_stroke_subject(
+        &self,
+        c: &Constraint,
+        sid: &StrokeId,
+        ctx: &ParseCtx<'_>,
+    ) -> Result<Compiled, SolveError> {
+        let g = &self.stroke_base[sid];
+        let tx = VarRef::Stroke(sid.clone(), StrokeTrans::Tx);
+        let ty = VarRef::Stroke(sid.clone(), StrokeTrans::Ty);
+        let mut sx = Affine::single(tx.clone(), 1.0);
+        sx.constant = g.bbox[0];
+        let mut sy = Affine::single(ty.clone(), 1.0);
+        sy.constant = g.bbox[1];
+        let eq = RelationalOperator::Equal;
+        let mut items = Vec::new();
+        let mut defines = Vec::new();
+        let obj = |kind: &str| -> Result<String, SolveError> {
+            c.object.clone().ok_or_else(|| SolveError::Unsupported {
+                kind: kind.into(),
+                hint: "requires object".into(),
+            })
+        };
+        match c.kind.as_str() {
+            "relative_to" => {
+                let o = obj("relative_to")?;
+                let dx = self
+                    .param_affine(&c.params, "dx", ctx)?
+                    .unwrap_or(Affine::constant(0.0));
+                let dy = self
+                    .param_affine(&c.params, "dy", ctx)?
+                    .unwrap_or(Affine::constant(0.0));
+                let (ox, oy) = self.point_affine(&o, "tl")?;
+                let mut ax = sx.clone();
+                ax.add(&ox, -1.0);
+                ax.add(&dx, -1.0);
+                let mut ay = sy.clone();
+                ay.add(&oy, -1.0);
+                ay.add(&dy, -1.0);
+                items.push((ax, eq));
+                items.push((ay, eq));
+                defines.extend([tx.clone(), ty.clone()]);
+            }
+            "absolute" => {
+                if let Some(rhs) = self.param_affine(&c.params, "x", ctx)? {
+                    let mut a = sx.clone();
+                    a.add(&rhs, -1.0);
+                    items.push((a, eq));
+                    defines.push(tx.clone());
+                }
+                if let Some(rhs) = self.param_affine(&c.params, "y", ctx)? {
+                    let mut a = sy.clone();
+                    a.add(&rhs, -1.0);
+                    items.push((a, eq));
+                    defines.push(ty.clone());
+                }
+            }
+            "align_left" => {
+                let o = obj("align_left")?;
+                let (ox, _) = self.point_affine(&o, "tl")?;
+                let mut a = sx.clone();
+                a.add(&ox, -1.0);
+                items.push((a, eq));
+                defines.push(tx.clone());
+            }
+            "align_top" => {
+                let o = obj("align_top")?;
+                let (_, oy) = self.point_affine(&o, "tl")?;
+                let mut a = sy.clone();
+                a.add(&oy, -1.0);
+                items.push((a, eq));
+                defines.push(ty.clone());
+            }
+            other => {
+                return Err(SolveError::Unsupported {
+                    kind: other.into(),
+                    hint:
+                        "stroke subject supports coincide/relative_to/absolute/align_left/align_top"
+                            .into(),
+                })
+            }
+        }
+        let refs = items
+            .iter()
+            .flat_map(|(a, _)| a.terms.keys().cloned())
+            .collect();
+        Ok(Compiled {
+            items,
+            checks: vec![],
             defines,
             refs,
         })
