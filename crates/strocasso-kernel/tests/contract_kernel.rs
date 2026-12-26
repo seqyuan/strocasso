@@ -859,6 +859,7 @@ fn sample_stroke() -> Stroke {
             prior: "hand_v3.1".into(),
             seed: 1234,
         },
+        style: StrokeStyle::default(),
         semantic_candidates: vec![SemanticCandidate {
             role: "back_contour".into(),
             plausibility: 0.62,
@@ -1566,4 +1567,62 @@ fn set_canvas_rescales_relative_keeps_normalized() {
         let r = k.apply_ops("a", "bad", vec![Op::SetCanvas { w, h }], None, None);
         assert!(matches!(r, Err(KernelError::Rejected { .. })), "{w}x{h}");
     }
+}
+
+/// 审稿 P2.5：declared 样式校验（#RRGGBB / 宽度域）+ 部分更新；失败状态不变。
+#[test]
+fn stroke_style_declared_validation_and_partial_update() {
+    let mut k = kernel();
+    let geom =
+        json!({"type": "polyline", "control_points": [[0.1, 0.1], [0.5, 0.5]], "closure": "open"});
+    // 非法颜色拒绝
+    let r = k.apply_ops(
+        "a",
+        "bad color",
+        vec![op(json!({"op": "add_stroke", "stroke": {
+            "id": "st_s", "geometry": geom, "style": {"color": "red", "width": 2.0}}}))],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::Rejected { .. })));
+    // 合法声明
+    k.apply_ops(
+        "a",
+        "ok",
+        vec![op(json!({"op": "add_stroke", "stroke": {
+            "id": "st_s", "geometry": geom, "style": {"color": "#ff0000", "width": 6.0}}}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        k.scene().strokes[&StrokeId::from("st_s")].style.color,
+        "#ff0000"
+    );
+    // 部分更新：只动 width
+    k.apply_ops(
+        "a",
+        "width",
+        vec![op(
+            json!({"op": "set_stroke_style", "id": "st_s", "width": 3.0}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("st_s")];
+    assert_eq!(st.style.width, 3.0);
+    assert_eq!(st.style.color, "#ff0000");
+    // 非法宽度拒绝 + 状态不变
+    let r = k.apply_ops(
+        "a",
+        "bad width",
+        vec![op(
+            json!({"op": "set_stroke_style", "id": "st_s", "width": 0.0}),
+        )],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::Rejected { .. })));
+    assert_eq!(k.scene().strokes[&StrokeId::from("st_s")].style.width, 3.0);
 }

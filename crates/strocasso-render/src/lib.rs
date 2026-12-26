@@ -192,9 +192,12 @@ impl HeadlessRenderer {
             if let Some(path) = pb.finish() {
                 let mut sp = Paint::default();
                 let alpha = if ghost { 90 } else { 255 };
-                sp.set_color(Color::from_rgba8(20, 20, 20, alpha));
+                // declared 样式（审稿 P2.5）；ghost 透明度保留过程语义。
+                let mut c = parse_color(&st.style.color);
+                c.set_alpha(alpha as f32 / 255.0);
+                sp.set_color(c);
                 let stroke = tiny_skia::Stroke {
-                    width: 2.0,
+                    width: st.style.width as f32,
                     ..Default::default()
                 };
                 pm.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
@@ -203,10 +206,17 @@ impl HeadlessRenderer {
     }
 
     /// 墨迹覆盖率（computed，geometry_v1）。
+    /// 墨迹覆盖率（computed，geometry_v1）。
+    /// 非白像素计数：白底不透明（alpha=255），alpha>0 判据会恒计 1.0（潜在缺陷，
+    /// 由 declared 样式测试暴露）。
     pub fn ink_coverage(&self, scene: &Scene) -> Result<f64, RenderError> {
         let pm = self.pixmap(scene, &BTreeMap::new(), RenderMode::LineOnly)?;
         let total = (pm.width() * pm.height()) as f64;
-        let covered = pm.pixels().iter().filter(|p| p.alpha() > 0).count() as f64;
+        let covered = pm
+            .pixels()
+            .iter()
+            .filter(|p| p.red() < 255 || p.green() < 255 || p.blue() < 255)
+            .count() as f64;
         Ok(covered / total)
     }
 }
@@ -361,8 +371,10 @@ pub fn export_svg(
         } else {
             ""
         };
+        let color = validated_color(&st.style.color);
+        let width = st.style.width;
         out.push_str(&format!(
-            "  <path d=\"{d}\" fill=\"none\" stroke=\"#141414\" stroke-width=\"2\"{opacity}/>\n"
+            "  <path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\"{opacity}/>\n"
         ));
     }
     out.push_str("</svg>\n");
@@ -434,6 +446,7 @@ mod tests {
                     prior: "test".into(),
                     seed: 1,
                 },
+                style: StrokeStyle::default(),
                 semantic_candidates: vec![],
                 intent: StrokeIntent {
                     tension: "taut".into(),
@@ -519,5 +532,61 @@ mod tests {
             r.render_png(&s, &BTreeMap::new(), RenderMode::Summary),
             Err(RenderError::UnsupportedMode(_))
         ));
+    }
+
+    /// 审稿 P2.5：declared 样式被渲染消费；默认 = 旧行为；确定性保持。
+    #[test]
+    fn declared_style_consumed_and_deterministic() {
+        let r = HeadlessRenderer::new();
+        let mut s = scene_with_stroke(Closure::Open);
+        let ink_def = r.ink_coverage(&s).unwrap();
+        {
+            let st = s.strokes.get_mut(&StrokeId::from("st_1")).unwrap();
+            st.style = StrokeStyle {
+                color: "#ff0000".into(),
+                width: 6.0,
+            };
+        }
+        let pm = r
+            .pixmap(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        // 首段中点 (120,45) 必被 6px 红笔覆盖
+        let p = pm.pixel(120, 45).expect("pixel in canvas");
+        assert!(p.red() > 200 && p.green() < 100, "declared red: {p:?}");
+        let ink_red = r.ink_coverage(&s).unwrap();
+        assert!(ink_red > ink_def, "宽笔墨迹覆盖率更高");
+        let a = r
+            .render_png(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        let b = r
+            .render_png(&s, &BTreeMap::new(), RenderMode::LineOnly)
+            .unwrap();
+        assert_eq!(a, b, "declared 样式不破坏确定性（C-10）");
+    }
+
+    /// C-15：SVG 导出消费 declared 样式；非法颜色白名单兜底。
+    #[test]
+    fn svg_export_declared_style_and_whitelist() {
+        let mut s = scene_with_stroke(Closure::Open);
+        {
+            let st = s.strokes.get_mut(&StrokeId::from("st_1")).unwrap();
+            st.style = StrokeStyle {
+                color: "#FF0000".into(),
+                width: 5.0,
+            };
+        }
+        let svg = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(
+            svg.contains("stroke=\"#ff0000\""),
+            "declared 颜色（小写化）"
+        );
+        assert!(svg.contains("stroke-width=\"5\""));
+        {
+            let st = s.strokes.get_mut(&StrokeId::from("st_1")).unwrap();
+            st.style.color = "javascript:alert(1)".into();
+        }
+        let svg2 = export_svg(&s, &BTreeMap::new()).unwrap();
+        assert!(svg2.contains("stroke=\"#e8e8e8\""), "白名单兜底");
+        assert!(!svg2.contains("javascript"));
     }
 }

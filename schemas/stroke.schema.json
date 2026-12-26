@@ -109,6 +109,18 @@
         }
       ]
     },
+    "style": {
+      "description": "声明样式（declared，C-02）；渲染消费 color/width。",
+      "default": {
+        "color": "#141414",
+        "width": 2.0
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/StrokeStyle"
+        }
+      ]
+    },
     "z": {
       "default": 0,
       "type": "integer",
@@ -348,6 +360,22 @@
         "frozen",
         "deprecated"
       ]
+    },
+    "StrokeStyle": {
+      "description": "声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量； 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。",
+      "type": "object",
+      "properties": {
+        "color": {
+          "title": "RRGGBB（op 层校验；渲染/导出白名单兜底，C-15）。",
+          "default": "#141414",
+          "type": "string"
+        },
+        "width": {
+          "default": 2.0,
+          "type": "number",
+          "format": "double"
+        }
+      }
     }
   }
 }

@@ -77,6 +77,7 @@ fn hostile_scene() -> Scene {
             prior: "hand_v3.1".into(),
             seed: 1,
         },
+        style: StrokeStyle::default(),
         semantic_candidates: vec![],
         intent: StrokeIntent {
             tension: "calm".into(),

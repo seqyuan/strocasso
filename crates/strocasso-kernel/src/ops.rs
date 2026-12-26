@@ -115,6 +115,14 @@ pub enum Op {
         #[serde(default)]
         coordinate_space: CoordinateSpace,
     },
+    /// 声明样式部分更新（审稿 P2.5）；缺省字段不动。
+    SetStrokeStyle {
+        id: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        width: Option<f64>,
+    },
     /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
     /// B1 换 add_stroke(candidate_id) 流。
     /// 最小输入只需 id + geometry（其余中性默认）；economy_cost 内核权威推导，
@@ -194,6 +202,32 @@ fn reject(explanation: impl Into<String>, repairs: Vec<Value>) -> KernelError {
 /// 归一化域出血容忍：笔触可越界 50%（overshoot）；超出即拒（审稿 P1.3：
 /// px 误用必须在边界被捕获，而非静默接受）。
 const NORM_BLEED: f64 = 0.5;
+
+/// 样式校验（审稿 P2.5）：颜色白名单与渲染/导出 C-15 一致；宽度上限防退化。
+const MAX_STROKE_WIDTH: f64 = 128.0;
+
+fn valid_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn validate_style(style: &StrokeStyle) -> Result<(), KernelError> {
+    if !valid_color(&style.color) {
+        return Err(reject(
+            format!("stroke color '{}' invalid: #RRGGBB required", style.color),
+            vec![json!({"op": "set_stroke_style", "color": "#141414"})],
+        ));
+    }
+    if !style.width.is_finite() || style.width <= 0.0 || style.width > MAX_STROKE_WIDTH {
+        return Err(reject(
+            format!(
+                "stroke width {} invalid: (0, {MAX_STROKE_WIDTH}] required",
+                style.width
+            ),
+            vec![json!({"op": "set_stroke_style", "width": 2.0})],
+        ));
+    }
+    Ok(())
+}
 
 /// 坐标换算 + 域校验（C-14 修复提示）。返回归一化点列。
 fn normalize_points(
@@ -704,11 +738,26 @@ pub fn execute(
                     *coordinate_space,
                     &scene.canvas,
                 )?;
+                validate_style(&st.style)?;
                 // economy_cost 内核权威（geometry_v1）；declared 值被覆盖（C-02）。
                 st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
                 fx.added.push(st.id.0.clone());
                 fx.touched.insert(ElementId::from(st.id.0.clone()));
                 scene.strokes.insert(st.id.clone(), st);
+            }
+            Op::SetStrokeStyle { id, color, width } => {
+                let st = scene
+                    .strokes
+                    .get_mut(&StrokeId::from(id.clone()))
+                    .ok_or_else(|| KernelError::UnknownElement(id.clone()))?;
+                if let Some(c) = color {
+                    st.style.color = c.clone();
+                }
+                if let Some(w) = width {
+                    st.style.width = *w;
+                }
+                validate_style(&st.style)?;
+                fx.touched.insert(ElementId::from(id.clone()));
             }
             Op::SetPayload { id, payload } => {
                 let el = get_el(scene, id)?;

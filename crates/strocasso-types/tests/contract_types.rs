@@ -238,6 +238,7 @@ fn sample_stroke() -> Stroke {
             prior: "hand_v3.1".into(),
             seed: 1234,
         },
+        style: StrokeStyle::default(),
         semantic_candidates: vec![SemanticCandidate {
             role: "back_contour".into(),
             plausibility: 0.62,

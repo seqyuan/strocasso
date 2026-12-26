@@ -243,6 +243,34 @@ impl Default for StrokeIntent {
     }
 }
 
+/// 声明笔触样式（审稿 P2.5）。语义 = declared（C-02）：caller 声明，非测量；
+/// 渲染/导出直接消费。默认值保持 geometry_v1 旧行为（#141414 / 2px）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StrokeStyle {
+    /// #RRGGBB（op 层校验；渲染/导出白名单兜底，C-15）。
+    #[serde(default = "default_stroke_color")]
+    pub color: String,
+    #[serde(default = "default_stroke_width")]
+    pub width: f64,
+}
+
+fn default_stroke_color() -> String {
+    "#141414".into()
+}
+
+fn default_stroke_width() -> f64 {
+    2.0
+}
+
+impl Default for StrokeStyle {
+    fn default() -> Self {
+        Self {
+            color: default_stroke_color(),
+            width: default_stroke_width(),
+        }
+    }
+}
+
 /// 几何经济成本。**内核权威推导**（design v0.6.1 §8.3，geometry_v1）：
 /// 提交时 caller 供给值被覆盖；SourceTag = computed:geometry_v1（C-02）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -355,6 +383,9 @@ pub struct Stroke {
     pub dynamics: Dynamics,
     #[serde(default)]
     pub brush: Brush,
+    /// 声明样式（declared，C-02）；渲染消费 color/width。
+    #[serde(default)]
+    pub style: StrokeStyle,
     #[serde(default)]
     pub semantic_candidates: Vec<SemanticCandidate>,
     #[serde(default)]
