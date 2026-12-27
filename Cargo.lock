@@ -2604,7 +2604,7 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "strocasso-cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-crdt"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "loro",
  "serde",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-evidence"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-fonts"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "rustybuzz",
  "serde",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-gate"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-jobs"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-kernel"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "redb",
  "serde",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-mcp"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "rmcp",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-render"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde_json",
  "strocasso-fonts",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-rest"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "async-stream",
  "axum",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-solver"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "cassowary",
  "proptest",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "strocasso-types"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -3588,7 +3588,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde_json",
  "strocasso-types",

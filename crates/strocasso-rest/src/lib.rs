@@ -94,18 +94,31 @@ pub async fn serve_with_listener(
     Ok(())
 }
 
-/// 审稿 P11：多写者 DB watcher——轮询 durable head，外部进程（CLI 直写）推进时
-/// 重载内存内核 + 发 Committed/StrokeDelta（reactor 随之渲染，画布看见外部写入）。
+/// 审稿 P11/P11.1：多写者 DB watcher——mtime 闸门 + 轮询 durable head。外部进程（CLI 直写）
+/// 推进时重载内存内核 + 发 Committed/StrokeDelta（reactor 随之渲染，画布看见外部写入）。
+/// mtime 未变不 open（避免 150ms 锁风暴）；reload 失败不标记 mtime（下轮重试）。
 fn spawn_db_watcher(s: RestState) {
     tokio::spawn(async move {
+        let mut last_mtime: Option<std::time::SystemTime> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let mtime = std::fs::metadata(s.store.join("meta.redb"))
+                .and_then(|m| m.modified())
+                .ok();
+            if mtime.is_none() || mtime == last_mtime {
+                continue;
+            }
             let mut k = s.kernel.lock().await;
             let old_strokes = k.scene().strokes.clone();
             let new_head = match k.reload_external() {
                 Ok(Some(h)) => h,
-                _ => continue,
+                Ok(None) => {
+                    last_mtime = mtime; // head 未变（serve 自身写入），已处理
+                    continue;
+                }
+                Err(_) => continue, // open 忙等失败：不标记 mtime，下轮重试
             };
+            last_mtime = mtime;
             let new_strokes = k.scene().strokes.clone();
             drop(k);
             let (added, updated, removed) = stroke_delta(&old_strokes, &new_strokes);

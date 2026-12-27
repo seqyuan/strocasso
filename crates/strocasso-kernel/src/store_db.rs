@@ -1,8 +1,10 @@
-//! 审稿 P10（#9 终态，ADR-0009 A）：redb 纯 Rust 持久化存储。
+//! 审稿 P10/P11（#9 终态，ADR-0009 A）：redb 纯 Rust 持久化存储。
 //!
 //! head 行级 CAS + commits/meta 表 + 每 commit 快照文件，替代 state.json 整文件。
-//! flock 保留作活会话单写者守卫（P5.5 转发/P7 流式不动）；redb 提供持久崩溃一致 head CAS
-//! 与多进程读安全（MVCC）。
+//!
+//! **并发模型（P11.1 修正）**：redb 对同一文件是**单进程独占锁**（非跨进程 MVCC）。
+//! 多写者靠「短开短关 + bounded retry 退避」轮流取锁（open 对 DatabaseAlreadyOpen 重试）；
+//! serve watcher 先 stat mtime，未变不 open（避免锁风暴）。flock 已移除（P11）。
 //!
 //! **引擎选择**：redb（纯 Rust）而非 rusqlite——bundled sqlite 需 x86_64-linux-musl-gcc
 //! （本机缺），redb 零 C 依赖保 musl 静态（#15）。#9 意图（持久 head CAS + 嵌入式单文件）不变。
@@ -49,10 +51,26 @@ fn db_path(dir: &Path) -> std::path::PathBuf {
     dir.join("meta.redb")
 }
 
-/// 打开 redb（不存在则建）。
+/// 打开 redb（不存在则建）。审稿 P11.1：redb 单进程独占锁（非跨进程 MVCC）——
+/// 短开短关 + bounded retry 退避，让 serve watcher / CLI / MCP 跨进程轮流取锁。
+/// DatabaseAlreadyOpen → 退避重试（5→40ms，最多 ~80 次）；其他错误直返。
 pub fn open(dir: &Path) -> Result<Database, KernelError> {
     std::fs::create_dir_all(dir).map_err(err)?;
-    Database::create(db_path(dir)).map_err(err)
+    let path = db_path(dir);
+    let mut delay_ms = 5u64;
+    for attempt in 0..80 {
+        match Database::create(&path) {
+            Ok(db) => return Ok(db),
+            Err(redb::DatabaseError::DatabaseAlreadyOpen) if attempt < 79 => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms + 5).min(40);
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Err(KernelError::Unsupported(
+        "redb busy: Database already open (retry exhausted)".into(),
+    ))
 }
 
 /// 持久化：快照文件（不可变）+ commits/head/meta 单事务。
@@ -357,5 +375,18 @@ mod tests {
         let loaded = load(dir.path()).unwrap();
         assert_eq!(loaded.store.head("main"), Some(head));
         assert!(!migrate_state_json(dir.path()).unwrap(), "二次迁移幂等");
+    }
+
+    /// 审稿 P11.1：redb 独占锁 contention——open 应 bounded retry，持锁者释放后成功。
+    #[test]
+    fn open_retries_on_contention() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path()).unwrap(); // 持锁
+        let dir2 = dir.path().to_path_buf();
+        let h = std::thread::spawn(move || open(&dir2).unwrap()); // 重试等待
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(db); // 释放
+        let db2 = h.join().unwrap(); // 重试后成功
+        drop(db2);
     }
 }
