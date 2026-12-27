@@ -35,7 +35,10 @@ strocasso --store $S describe --lod relations
 strocasso --store $S render --mode formal --out out.png
 ```
 
-## 遇锁转发（审稿 P5.5）
+## 遇锁转发（审稿 P5.5；P11 多写者后降为 dormant fallback）
+
+> **审稿 P11**：多写者切换后 flock 已移除，CLI 直写 redb（head CAS），不再触发 StoreLocked/转发。
+> 本节机制保留为兼容 fallback；正常路径是 CLI 直写 + serve DB watcher 同步画布。
 
 单写者不变量保留（C-09）：写者是常驻 `serve-http`，CLI 退化为薄客户端。
 `serve-http` 启动时写 `store/endpoint.json`（url + pid）；CLI 的
