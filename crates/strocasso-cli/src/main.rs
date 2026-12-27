@@ -23,7 +23,7 @@ use strocasso_types::{CriticLoop, CritiqueOpts, ElementId, IdempotencyKey, Lod, 
     about = "LLM-operable composition kernel (Form A)"
 )]
 struct Cli {
-    /// 状态目录（state.json + gate.json）
+    /// 状态目录（meta.db + gate.json + snapshots/）
     #[arg(long, default_value = ".strocasso", global = true)]
     store: PathBuf,
     #[command(subcommand)]

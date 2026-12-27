@@ -73,6 +73,36 @@ impl CommitStore {
         self.heads.keys().cloned().collect()
     }
 
+    /// 审稿 P10：持久化重建（rusqlite commits 表 + 快照文件 + head 表 → 内存 CommitStore）。
+    pub fn from_parts(
+        commits: BTreeMap<CommitId, Commit>,
+        snapshots: BTreeMap<CommitId, (Scene, BTreeSet<ElementId>)>,
+        heads: BTreeMap<String, CommitId>,
+        log: Vec<CommitId>,
+        counter: u64,
+    ) -> Self {
+        Self {
+            commits,
+            snapshots,
+            heads,
+            log,
+            counter,
+        }
+    }
+
+    pub fn commits(&self) -> &BTreeMap<CommitId, Commit> {
+        &self.commits
+    }
+    pub fn snapshots(&self) -> &BTreeMap<CommitId, (Scene, BTreeSet<ElementId>)> {
+        &self.snapshots
+    }
+    pub fn heads(&self) -> &BTreeMap<String, CommitId> {
+        &self.heads
+    }
+    pub fn counter(&self) -> u64 {
+        self.counter
+    }
+
     /// 原子追加：expected 必须仍是该分支 head（单行 CAS 语义）。
     pub fn append(
         &mut self,

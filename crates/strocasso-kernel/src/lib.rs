@@ -13,6 +13,7 @@ pub mod error;
 pub mod index;
 pub mod mutation;
 pub mod ops;
+pub mod store_db;
 
 pub use describe::RenderBackend;
 pub use error::KernelError;
@@ -1073,42 +1074,25 @@ impl Kernel {
         Ok(scene)
     }
 
-    /// A0 持久化：state.json（原子写：tmp+rename）。A2 换 rusqlite + 内容寻址对象。
+    /// 审稿 P10：rusqlite 持久化（meta.db head CAS + commits + 快照文件）；flock 活会话单写者守卫。
     pub fn save(&self, dir: &std::path::Path) -> Result<(), KernelError> {
         // 已持有同目录锁（load）则复用；否则临时持有至 save 结束。
         let _transient = match &self.store_lock {
             Some(l) if l.path == dir => None,
             _ => Some(StoreLock::acquire(dir)?),
         };
-        #[derive(Serialize, Deserialize)]
-        struct Persisted {
-            scene: Scene,
-            anchors: BTreeSet<ElementId>,
-            store: CommitStore,
-            dedup: Vec<(IdempotencyKey, TxResult)>,
-            tx_counter: u64,
-            touched: BTreeSet<ElementId>,
-            values: BTreeMap<ElementId, Rect>,
-            expansions: BTreeMap<ElementId, chart::ExpansionRec>,
-        }
-        let p = Persisted {
+        // 审稿 P10：rusqlite 持久化（head CAS + commits + 快照文件），替代 state.json。
+        let work = store_db::WorkState {
             scene: self.scene.clone(),
             anchors: self.anchors.clone(),
-            store: self.store.clone(),
             dedup: self.dedup.clone().into_iter().collect(),
             tx_counter: self.tx_counter,
             touched: self.touched.clone(),
             values: self.seed_values(),
             expansions: self.expansions.clone(),
+            commit_counter: self.store.counter(),
         };
-        std::fs::create_dir_all(dir).map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        let bytes =
-            serde_json::to_vec_pretty(&p).map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        let tmp = dir.join("state.json.tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        std::fs::rename(&tmp, dir.join("state.json"))
-            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        Ok(())
+        store_db::save(dir, &work, &self.store)
     }
 
     pub fn load(
@@ -1117,23 +1101,12 @@ impl Kernel {
         evidence: Arc<dyn EvidenceStore>,
         gate: Arc<dyn Gate>,
     ) -> Result<Self, KernelError> {
-        #[derive(Deserialize)]
-        struct Persisted {
-            scene: Scene,
-            anchors: BTreeSet<ElementId>,
-            store: CommitStore,
-            dedup: Vec<(IdempotencyKey, TxResult)>,
-            tx_counter: u64,
-            touched: BTreeSet<ElementId>,
-            values: BTreeMap<ElementId, Rect>,
-            expansions: BTreeMap<ElementId, chart::ExpansionRec>,
-        }
         // 先锁后读：避免读后锁前被另一写者覆盖（lost update）。
         let lock = StoreLock::acquire(dir)?;
-        let bytes = std::fs::read(dir.join("state.json"))
-            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        let p: Persisted =
-            serde_json::from_slice(&bytes).map_err(|e| KernelError::Unsupported(e.to_string()))?;
+        // 审稿 P10：存量 state.json 迁移到 rusqlite，再读 meta.db。
+        store_db::migrate_state_json(dir)?;
+        let loaded = store_db::load(dir)?;
+        let p = loaded.work;
         let pinned = PinnedVersions {
             font_metrics: Some(fonts.version().to_owned()),
             font_files: fonts.pin().files,
@@ -1142,7 +1115,7 @@ impl Kernel {
         let mut k = Self {
             scene: p.scene,
             anchors: p.anchors,
-            store: p.store,
+            store: loaded.store,
             dedup: p.dedup.into_iter().collect(),
             evidence,
             gate,

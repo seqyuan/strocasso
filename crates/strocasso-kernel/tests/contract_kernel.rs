@@ -1285,20 +1285,22 @@ fn c17_snapshot_head_hygiene() {
 
     let dir = tempfile::tempdir().unwrap();
     k.save(dir.path()).unwrap();
-    let v: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("state.json")).unwrap()).unwrap();
-    let h1 = serde_json::to_value(&head1).unwrap();
-    let h2 = serde_json::to_value(&head2).unwrap();
-    assert_eq!(v["scene"]["head"], h2, "持久化顶层 scene.head 不得滞后");
-    assert_eq!(v["store"]["heads"]["main"], h2);
+    // 审稿 P10：rusqlite 持久化——经 store_db 重建验证 head 卫生（同一不变量）。
+    let loaded = strocasso_kernel::store_db::load(dir.path()).unwrap();
     assert_eq!(
-        v["store"]["snapshots"][h2.as_str().unwrap()][0]["head"],
-        h2,
-        "内嵌快照携带自身 id"
+        loaded.work.scene.head.as_ref(),
+        Some(&head2),
+        "持久化 scene.head 不得滞后"
+    );
+    assert_eq!(loaded.store.head("main"), Some(head2.clone()));
+    assert_eq!(
+        loaded.store.snapshot(&head2).unwrap().0.head,
+        Some(head2.clone()),
+        "快照携带自身 id"
     );
     assert_eq!(
-        v["store"]["snapshots"][h1.as_str().unwrap()][0]["head"],
-        h1,
+        loaded.store.snapshot(&head1).unwrap().0.head,
+        Some(head1.clone()),
         "历史快照不可改写"
     );
 }

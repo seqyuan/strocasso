@@ -125,7 +125,7 @@ fn a0_smoke_layout_stability_retry_render() {
     std::fs::remove_dir_all(&store).ok();
 }
 
-/// B0 端到端：critique 测量不移动 head、state.json 位级不变、证据落盘可跨进程 join。
+/// B0 端到端：critique 测量不移动 head、内容态不变、证据落盘可跨进程 join。
 #[test]
 fn b0_critique_cli_does_not_move_head_and_persists_evidence() {
     let store = tmp_store("b0cli");
@@ -162,7 +162,15 @@ fn b0_critique_cli_does_not_move_head_and_persists_evidence() {
     );
     assert_eq!(r["status"], "committed");
     let head = r["result_commit"].as_str().unwrap().to_owned();
-    let state_before = std::fs::read(store.join("state.json")).unwrap();
+    // 审稿 P10：rusqlite 持久化——内容态（scene+head）快照，排除证据 join。
+    let content_snapshot = |store: &std::path::Path| {
+        let l = strocasso_kernel::store_db::load(store).unwrap();
+        (
+            serde_json::to_value(&l.work.scene).unwrap(),
+            l.store.head("main"),
+        )
+    };
+    let state_before = content_snapshot(&store);
 
     // critique（stub 仪器，确定性）。
     let rep = run(&store, &["critique", "st_012", "--seed", "7"]);
@@ -175,9 +183,9 @@ fn b0_critique_cli_does_not_move_head_and_persists_evidence() {
     );
     assert_eq!(rep["commit"].as_str().unwrap(), head);
 
-    // C-07：state.json 位级不变；head 不动。
+    // C-07：内容态不变；head 不动（证据外置，不入内容）。
     assert_eq!(
-        std::fs::read(store.join("state.json")).unwrap(),
+        content_snapshot(&store),
         state_before,
         "测量不得重写内容状态"
     );
