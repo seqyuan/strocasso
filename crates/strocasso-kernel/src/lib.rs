@@ -91,35 +91,9 @@ pub struct Kernel {
     events: Arc<dyn EventSink>,
     gestures: BTreeMap<String, GestureSession>,
     gesture_counter: u64,
-    /// 单写者过渡锁（open_questions #9）：load 持有进程级；new 为 None。
-    store_lock: Option<StoreLock>,
-}
-
-/// 单写者过渡锁（审稿 P3.11 / open_questions #9）：store/lock 上的 advisory flock。
-/// load 持有至进程结束；未 load 的 save 临时持有。第二进程 fail-fast（StoreLocked）。
-/// 假设本地文件系统（flock 语义）；rusqlite 行级 CAS 为终态替代。
-pub struct StoreLock {
-    path: std::path::PathBuf,
-    _file: std::fs::File,
-}
-
-impl StoreLock {
-    fn acquire(dir: &std::path::Path) -> Result<Self, KernelError> {
-        use fs2::FileExt;
-        std::fs::create_dir_all(dir).map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false) // 锁在 inode，内容无关；显式不截断
-            .write(true)
-            .open(dir.join("lock"))
-            .map_err(|e| KernelError::Unsupported(e.to_string()))?;
-        file.try_lock_exclusive()
-            .map_err(|_| KernelError::StoreLocked(dir.display().to_string()))?;
-        Ok(Self {
-            path: dir.to_path_buf(),
-            _file: file,
-        })
-    }
+    /// 审稿 P11：多写者——loaded kernel 持 store 路径，变更经 redb head CAS 自动持久化。
+    /// new() 为 None（纯内存，显式 save 落盘）。flock 已移除，redb 写事务跨进程序列化。
+    store_dir: Option<std::path::PathBuf>,
 }
 
 /// C-16：手势会话。预览非权威；end 时单个 commit。
@@ -164,7 +138,7 @@ impl Kernel {
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,
-            store_lock: None,
+            store_dir: None,
         };
         k.scene.head = Some(head);
         k
@@ -521,6 +495,14 @@ impl Kernel {
                 return Ok(r);
             }
         }
+        // 审稿 P11：多写者——同步 durable head（外部进程可能已推进）。
+        if let Some(dir) = self.store_dir.clone() {
+            if let Some(dh) = store_db::durable_head(&dir)? {
+                if dh != self.head() {
+                    self.reload_from_store()?;
+                }
+            }
+        }
         // retry-on-stale（不叫 rebase）。
         let head = self.head();
         let expected = base.unwrap_or_else(|| head.clone());
@@ -669,6 +651,14 @@ impl Kernel {
         };
         if let Some(k) = idem {
             self.dedup.insert(k, result.clone());
+        }
+        // 审稿 P11：多写者 CAS 持久化（含 dedup；事件发射前）。CAS 失败 → reload + retry-on-stale。
+        if !self.auto_persist(&head)? {
+            self.reload_from_store()?;
+            return Err(KernelError::StaleBase {
+                current_head: self.head(),
+                changes_since_base: Diff::default(),
+            });
         }
         self.events.emit(Event::Committed {
             commit: result.result_commit.clone().unwrap(),
@@ -973,7 +963,9 @@ impl Kernel {
     }
 
     pub fn branch_op(&mut self, actor: &str, op: BranchOp) -> Result<Value, KernelError> {
-        match op {
+        let is_diff = matches!(op, BranchOp::Diff { .. });
+        let base_head = self.head();
+        let result = match op {
             BranchOp::Branch { name, from } => {
                 let from = from.unwrap_or_else(|| self.head());
                 self.store
@@ -1030,7 +1022,13 @@ impl Kernel {
                 let sb = self.store.snapshot(&b).ok_or(KernelError::Cas)?;
                 Ok(serde_json::to_value(diff_scenes(&sa.0, &sb.0)).unwrap())
             }
+        };
+        // 审稿 P11：分支/回滚/采纳自动 CAS 持久化（Diff 只读除外）。
+        if !is_diff && !self.auto_persist(&base_head)? {
+            self.reload_from_store()?;
+            return Err(KernelError::Cas);
         }
+        result
     }
 
     /// C-15：外部场景导入消毒。控制字符剥离；脚本样内容拒绝；画布尺寸校验。
@@ -1074,15 +1072,17 @@ impl Kernel {
         Ok(scene)
     }
 
-    /// 审稿 P10：rusqlite 持久化（meta.db head CAS + commits + 快照文件）；flock 活会话单写者守卫。
+    /// 审稿 P11：持久化。loaded kernel（store_dir Some）的变更已由 apply_ops/branch_op
+    /// 自动 CAS 持久化——显式 save 为 no-op（避免双写竞争）。in-memory kernel 落盘。
     pub fn save(&self, dir: &std::path::Path) -> Result<(), KernelError> {
-        // 已持有同目录锁（load）则复用；否则临时持有至 save 结束。
-        let _transient = match &self.store_lock {
-            Some(l) if l.path == dir => None,
-            _ => Some(StoreLock::acquire(dir)?),
-        };
-        // 审稿 P10：rusqlite 持久化（head CAS + commits + 快照文件），替代 state.json。
-        let work = store_db::WorkState {
+        if self.store_dir.is_some() {
+            return Ok(());
+        }
+        store_db::save(dir, &self.work_state(), &self.store)
+    }
+
+    fn work_state(&self) -> store_db::WorkState {
+        store_db::WorkState {
             scene: self.scene.clone(),
             anchors: self.anchors.clone(),
             dedup: self.dedup.clone().into_iter().collect(),
@@ -1091,8 +1091,51 @@ impl Kernel {
             values: self.seed_values(),
             expansions: self.expansions.clone(),
             commit_counter: self.store.counter(),
+        }
+    }
+
+    /// 审稿 P11：多写者 CAS 持久化。内存 kernel → 恒 true；loaded → save_cas（redb 写锁序列化）。
+    fn auto_persist(&self, expected: &CommitId) -> Result<bool, KernelError> {
+        match &self.store_dir {
+            None => Ok(true),
+            Some(dir) => store_db::save_cas(dir, expected, &self.work_state(), &self.store),
+        }
+    }
+
+    /// 审稿 P11：从 redb 重载内存态（CAS 失败或外部写入后同步）。
+    fn reload_from_store(&mut self) -> Result<(), KernelError> {
+        let dir = match self.store_dir.clone() {
+            Some(d) => d,
+            None => return Ok(()),
         };
-        store_db::save(dir, &work, &self.store)
+        let loaded = store_db::load(&dir)?;
+        self.scene = loaded.work.scene;
+        self.anchors = loaded.work.anchors;
+        self.store = loaded.store;
+        self.dedup = loaded.work.dedup.into_iter().collect();
+        self.tx_counter = loaded.work.tx_counter;
+        self.touched = loaded.work.touched;
+        self.expansions = loaded.work.expansions;
+        let values = loaded.work.values;
+        self.last_outcome = self
+            .solve_scene(&self.scene.clone(), &self.anchors.clone(), &values)
+            .ok();
+        Ok(())
+    }
+
+    /// 审稿 P11：serve watcher 用——durable head 领先内存时重载，返回新 head（否则 None）。
+    pub fn reload_external(&mut self) -> Result<Option<CommitId>, KernelError> {
+        let dir = match self.store_dir.clone() {
+            Some(d) => d,
+            None => return Ok(None),
+        };
+        match store_db::durable_head(&dir)? {
+            Some(h) if h != self.head() => {
+                self.reload_from_store()?;
+                Ok(Some(h))
+            }
+            _ => Ok(None),
+        }
     }
 
     pub fn load(
@@ -1101,9 +1144,8 @@ impl Kernel {
         evidence: Arc<dyn EvidenceStore>,
         gate: Arc<dyn Gate>,
     ) -> Result<Self, KernelError> {
-        // 先锁后读：避免读后锁前被另一写者覆盖（lost update）。
-        let lock = StoreLock::acquire(dir)?;
-        // 审稿 P10：存量 state.json 迁移到 rusqlite，再读 meta.db。
+        // 审稿 P11：移除 flock——redb 写事务跨进程序列化 + head CAS 乐观并发。
+        // 存量 state.json 迁移到 redb，再读 meta.redb。
         store_db::migrate_state_json(dir)?;
         let loaded = store_db::load(dir)?;
         let p = loaded.work;
@@ -1131,7 +1173,7 @@ impl Kernel {
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,
-            store_lock: Some(lock),
+            store_dir: Some(dir.to_path_buf()),
         };
         // 跨进程稳定性：以持久化的上次解为 stay 基准重建。
         k.last_outcome = k

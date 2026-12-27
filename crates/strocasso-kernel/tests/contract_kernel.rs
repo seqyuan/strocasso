@@ -1740,45 +1740,67 @@ fn c11_primitive_expansion_and_detached() {
 
 /// 审稿 P3.11 / open_questions #9：单写者过渡锁——第二进程 fail-fast，drop 释放。
 #[test]
-fn store_single_writer_lock() {
+fn p11_multi_writer_cas() {
     let dir = tempfile::tempdir().unwrap();
     let mut k = kernel();
     add_main(&mut k);
-    k.save(dir.path()).unwrap(); // 临时锁，save 后释放
-
-    let k2 = Kernel::load(
-        dir.path(),
-        Arc::new(StubMetrics),
-        Arc::new(InMemoryEvidence::new()),
-        Arc::new(LocalGateStub::new()),
-    )
-    .unwrap(); // 持有进程级锁
-
-    // 第二个 load 拒绝
-    let r = Kernel::load(
-        dir.path(),
-        Arc::new(StubMetrics),
-        Arc::new(InMemoryEvidence::new()),
-        Arc::new(LocalGateStub::new()),
+    k.save(dir.path()).unwrap();
+    let load = || {
+        Kernel::load(
+            dir.path(),
+            Arc::new(StubMetrics),
+            Arc::new(InMemoryEvidence::new()),
+            Arc::new(LocalGateStub::new()),
+        )
+        .unwrap()
+    };
+    let mut a = load();
+    let mut b = load();
+    let base = a.head();
+    // a 先提交（推进 durable head）。
+    let ra = a
+        .apply_ops(
+            "a",
+            "x",
+            vec![op(
+                json!({"op":"add_element","id":"el_a","role":"box","type":"shape",
+                "size":{"w":50,"h":50}}),
+            )],
+            Some(base.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(ra.status, TxStatus::Committed);
+    // b 持旧 base 提交 → 同步 durable head 后 base CAS 失败 → stale。
+    let rb = b.apply_ops(
+        "b",
+        "y",
+        vec![op(
+            json!({"op":"add_element","id":"el_b","role":"box","type":"shape",
+            "size":{"w":50,"h":50}}),
+        )],
+        Some(base.clone()),
+        None,
     );
-    assert!(matches!(r, Err(KernelError::StoreLocked(_))));
-    // 未 load 的 save 亦拒绝
-    let k3 = kernel();
-    assert!(matches!(
-        k3.save(dir.path()),
-        Err(KernelError::StoreLocked(_))
-    ));
-    // drop 释放 → 可再 load / save
-    drop(k2);
-    let k4 = Kernel::load(
-        dir.path(),
-        Arc::new(StubMetrics),
-        Arc::new(InMemoryEvidence::new()),
-        Arc::new(LocalGateStub::new()),
-    )
-    .unwrap();
-    drop(k4);
-    k3.save(dir.path()).unwrap();
+    assert!(
+        matches!(rb, Err(KernelError::StaleBase { .. })),
+        "并发旧 base 应 stale: {rb:?}"
+    );
+    // b 基于新 head 重提 → 成功。
+    let new_head = a.head();
+    let rb2 = b
+        .apply_ops(
+            "b",
+            "y",
+            vec![op(
+                json!({"op":"add_element","id":"el_b","role":"box","type":"shape",
+                "size":{"w":50,"h":50}}),
+            )],
+            Some(new_head),
+            None,
+        )
+        .unwrap();
+    assert_eq!(rb2.status, TxStatus::Committed);
 }
 
 /// 审稿 P5.1：set_stroke_style fill/cap/join 部分更新 + null 重置；缺省字段不动。

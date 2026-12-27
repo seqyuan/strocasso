@@ -164,6 +164,72 @@ pub fn cas_head(
     Ok(ok)
 }
 
+/// 审稿 P11：多写者 CAS 提交——仅当 durable head == expected 才写入全量状态。
+/// redb 写事务跨进程序列化（替代 flock）；CAS 失败 → 调用方 reload + retry-on-stale。
+pub fn save_cas(
+    dir: &Path,
+    expected: &CommitId,
+    work: &WorkState,
+    store: &CommitStore,
+) -> Result<bool, KernelError> {
+    let snap_dir = dir.join("snapshots");
+    std::fs::create_dir_all(&snap_dir).map_err(err)?;
+    for (id, snap) in store.snapshots() {
+        let p = snap_dir.join(format!("{}.json", id.0));
+        if !p.exists() {
+            let bytes = serde_json::to_vec(snap).map_err(err)?;
+            let tmp = p.with_extension("json.tmp");
+            std::fs::write(&tmp, bytes).map_err(err)?;
+            std::fs::rename(&tmp, &p).map_err(err)?;
+        }
+    }
+    let db = open(dir)?;
+    let log_json = serde_json::to_string(store.log()).map_err(err)?;
+    let ws_json = serde_json::to_string(work).map_err(err)?;
+    let txn = db.begin_write().map_err(err)?;
+    let ok = {
+        let ht = txn.open_table(HEAD).map_err(err)?;
+        let cur = ht.get("main").map_err(err)?.map(|g| g.value().to_string());
+        cur.as_deref() == Some(expected.0.as_str())
+    };
+    if !ok {
+        return Ok(false); // drop txn → abort
+    }
+    txn.delete_table(COMMITS).map_err(err)?;
+    txn.delete_table(HEAD).map_err(err)?;
+    {
+        let mut ct = txn.open_table(COMMITS).map_err(err)?;
+        for (id, commit) in store.commits() {
+            let data = serde_json::to_string(commit).map_err(err)?;
+            ct.insert(id.0.as_str(), data.as_str()).map_err(err)?;
+        }
+        let mut ht = txn.open_table(HEAD).map_err(err)?;
+        for (branch, id) in store.heads() {
+            ht.insert(branch.as_str(), id.0.as_str()).map_err(err)?;
+        }
+        let mut mt = txn.open_table(META).map_err(err)?;
+        mt.insert("workstate", ws_json.as_str()).map_err(err)?;
+        mt.insert("log", log_json.as_str()).map_err(err)?;
+    }
+    txn.commit().map_err(err)?;
+    Ok(true)
+}
+
+/// 审稿 P11：读 durable head（serve watcher 用）。
+pub fn durable_head(dir: &Path) -> Result<Option<CommitId>, KernelError> {
+    if !db_path(dir).exists() {
+        return Ok(None);
+    }
+    let db = open(dir)?;
+    let txn = db.begin_read().map_err(err)?;
+    let ht = txn.open_table(HEAD).map_err(err)?;
+    let h = ht
+        .get("main")
+        .map_err(err)?
+        .map(|g| CommitId::from(g.value().to_string()));
+    Ok(h)
+}
+
 /// 存量 state.json → redb 迁移（meta.redb 不存在时）。迁移后 state.json 改名留档。
 pub fn migrate_state_json(dir: &Path) -> Result<bool, KernelError> {
     let sj = dir.join("state.json");

@@ -24,7 +24,8 @@ use strocasso_jobs::JobManager;
 use strocasso_kernel::{Kernel, Op};
 use strocasso_render::HeadlessRenderer;
 use strocasso_types::{
-    CriticLoop, CritiqueOpts, ElementId, Event, EventSink, JobKind, Lod, Rect, RenderMode,
+    CriticLoop, CritiqueOpts, Diff, ElementId, Event, EventSink, JobKind, Lod, Rect, RenderMode,
+    Stroke, StrokeId,
 };
 use tokio::sync::Mutex;
 
@@ -88,8 +89,79 @@ pub async fn serve_with_listener(
     listener: tokio::net::TcpListener,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     spawn_render_reactor(state.clone());
+    spawn_db_watcher(state.clone());
     axum::serve(listener, router(state)).await?;
     Ok(())
+}
+
+/// 审稿 P11：多写者 DB watcher——轮询 durable head，外部进程（CLI 直写）推进时
+/// 重载内存内核 + 发 Committed/StrokeDelta（reactor 随之渲染，画布看见外部写入）。
+fn spawn_db_watcher(s: RestState) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let mut k = s.kernel.lock().await;
+            let old_strokes = k.scene().strokes.clone();
+            let new_head = match k.reload_external() {
+                Ok(Some(h)) => h,
+                _ => continue,
+            };
+            let new_strokes = k.scene().strokes.clone();
+            drop(k);
+            let (added, updated, removed) = stroke_delta(&old_strokes, &new_strokes);
+            let diff = Diff {
+                added: added.iter().map(|st| st.id.0.clone()).collect(),
+                removed: removed.clone(),
+                moved: updated.iter().map(|st| st.id.0.clone()).collect(),
+                affected_regions: vec![],
+            };
+            s.jobs.events.emit(Event::Committed {
+                commit: new_head.clone(),
+                diff,
+            });
+            if !added.is_empty() || !updated.is_empty() || !removed.is_empty() {
+                s.jobs.events.emit(Event::StrokeDelta {
+                    commit: new_head,
+                    added,
+                    updated,
+                    removed,
+                });
+            }
+        }
+    });
+}
+
+fn stroke_delta(
+    old: &std::collections::BTreeMap<StrokeId, Stroke>,
+    new: &std::collections::BTreeMap<StrokeId, Stroke>,
+) -> (Vec<Stroke>, Vec<Stroke>, Vec<String>) {
+    let mut added = Vec::new();
+    let mut updated = Vec::new();
+    let mut removed = Vec::new();
+    for (id, st) in new {
+        match old.get(id) {
+            None => added.push(st.clone()),
+            Some(o) => {
+                let changed = serde_json::to_value(&st.geometry).unwrap()
+                    != serde_json::to_value(&o.geometry).unwrap()
+                    || serde_json::to_value(&st.style).unwrap()
+                        != serde_json::to_value(&o.style).unwrap()
+                    || st.z != o.z
+                    || st.state != o.state
+                    || st.layer != o.layer
+                    || st.parent != o.parent;
+                if changed {
+                    updated.push(st.clone());
+                }
+            }
+        }
+    }
+    for id in old.keys() {
+        if !new.contains_key(id) {
+            removed.push(id.0.clone());
+        }
+    }
+    (added, updated, removed)
 }
 
 /// 审稿 P7.2：渲染 reactor。订阅事件总线，Committed 后 draft 渲染并广播 RenderReady——

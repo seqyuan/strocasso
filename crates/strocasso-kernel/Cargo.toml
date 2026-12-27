@@ -9,7 +9,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-fs2 = "0.4"
 # 审稿 P10（#9 终态，ADR-0009 A）：redb 纯 Rust 嵌入式 ACID KV——head 行级 CAS + commits/meta 表
 # + 快照文件。选 redb 而非 rusqlite：bundled sqlite 需 x86_64-linux-musl-gcc（本机缺），
 # redb 零 C 依赖保 musl 静态（#15）。意图（持久 head CAS）不变。

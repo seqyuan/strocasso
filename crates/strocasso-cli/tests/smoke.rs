@@ -344,7 +344,7 @@ fn init_canvas_flag_and_set_canvas_op() {
 }
 
 #[test]
-fn serve_http_holds_store_lock_against_cli() {
+fn serve_http_multi_writer_cli_direct() {
     use std::net::TcpStream;
     use std::process::Child;
     struct KillOnDrop(Child);
@@ -354,7 +354,7 @@ fn serve_http_holds_store_lock_against_cli() {
             self.0.wait().ok();
         }
     }
-    let store = tmp_store("lock");
+    let store = tmp_store("mw");
     run(&store, &["init"]);
     let port = 10000u16 + (std::process::id() % 20000) as u16;
     let _child = KillOnDrop(
@@ -367,7 +367,6 @@ fn serve_http_holds_store_lock_against_cli() {
             .spawn()
             .expect("spawn serve-http"),
     );
-    // 等服务就绪
     let mut up = false;
     for _ in 0..50 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -377,12 +376,8 @@ fn serve_http_holds_store_lock_against_cli() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(up, "serve-http 就绪");
-    // 审稿 P5.5：服务持锁期间 CLI 遇锁自动转发（单写者不变量保留，CLI 退化为客户端）。
-    assert!(
-        store.join("endpoint.json").exists(),
-        "serve-http 广播 endpoint"
-    );
-    let ops = store.join("ops_lock.json");
+    // 审稿 P11：多写者——CLI 直写（无 flock 排斥），不再转发。
+    let ops = store.join("ops_mw.json");
     std::fs::write(
         &ops,
         serde_json::to_vec(&json!([{"op": "add_element", "id": "x", "role": "box",
@@ -394,48 +389,47 @@ fn serve_http_holds_store_lock_against_cli() {
         &store,
         &["apply", "--ops", ops.to_str().unwrap(), "--actor", "a"],
     );
-    assert_eq!(r["status"], "committed", "CLI 遇锁转发提交: {r}");
-    let info = run(&store, &["info"]);
-    assert!(info["head"].as_str().is_some(), "info 转发: {info}");
-    // render 转发：经 REST job 轮询落盘 PNG。
-    let out = store.join("fwd.png");
-    let rr = run(
-        &store,
-        &["render", "--mode", "formal", "--out", out.to_str().unwrap()],
-    );
-    assert_eq!(rr["via"], "forward", "render forward: {rr}");
-    assert!(std::fs::metadata(&out)
-        .map(|m| m.len() > 0)
-        .unwrap_or(false));
-    // 无 endpoint（服务不可达）→ 落回 store_locked 结构化错误。
-    std::fs::remove_file(store.join("endpoint.json")).unwrap();
-    let ops_y = store.join("ops_y.json");
+    assert_eq!(r["status"], "committed", "CLI 直写: {r}");
+    let ops2 = store.join("ops_mw2.json");
     std::fs::write(
-        &ops_y,
+        &ops2,
         serde_json::to_vec(&json!([{"op": "add_element", "id": "y", "role": "box",
                                    "type": "shape", "size": {"w": 20, "h": 20}}]))
         .unwrap(),
     )
     .unwrap();
-    let locked = run(
+    let r2 = run(
         &store,
-        &["apply", "--ops", ops_y.to_str().unwrap(), "--actor", "a"],
+        &["apply", "--ops", ops2.to_str().unwrap(), "--actor", "a"],
     );
-    assert_eq!(locked["error"], "store_locked");
-    drop(_child);
-    // 等端口释放（锁随进程释放）后 CLI 恢复
-    let mut freed = false;
+    assert_eq!(r2["status"], "committed", "第二次直写: {r2}");
+    let head_latest = r2["result_commit"].as_str().unwrap().to_string();
+    // render 本地（非转发）。
+    let out = store.join("local.png");
+    let rr = run(
+        &store,
+        &["render", "--mode", "formal", "--out", out.to_str().unwrap()],
+    );
+    assert!(rr["rendered"].as_str().is_some(), "render local: {rr}");
+    assert!(std::fs::metadata(&out)
+        .map(|m| m.len() > 0)
+        .unwrap_or(false));
+    // serve watcher 同步 CLI 直写：/scene_info head 追上最新。
+    let client = reqwest::blocking::Client::new();
+    let mut synced = false;
     for _ in 0..50 {
-        if TcpStream::connect(("127.0.0.1", port)).is_err() {
-            freed = true;
-            break;
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{port}/scene_info"))
+            .send()
+        {
+            if let Ok(v) = resp.json::<Value>() {
+                if v["head"].as_str() == Some(head_latest.as_str()) {
+                    synced = true;
+                    break;
+                }
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(freed, "服务停止");
-    let r2 = run(
-        &store,
-        &["apply", "--ops", ops_y.to_str().unwrap(), "--actor", "a"],
-    );
-    assert_eq!(r2["status"], "committed");
+    assert!(synced, "serve watcher 同步 CLI 直写 head");
 }
