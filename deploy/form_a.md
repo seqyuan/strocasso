@@ -10,7 +10,7 @@ strocasso serve-http   = Kernel + REST/WS + 画布 + JobManager + Gate stub
 strocasso <one-shot>   = Kernel 进程内直操（init/apply/describe/render/gate）
 ```
 
-不需要：Canvas 之外的 UI、Critic、diffusion、多租户、独立数据库（state.json 足够）。
+不需要：Canvas 之外的 UI、Critic、diffusion、多租户、独立数据库（redb 嵌入式足够）。
 
 ## 部署步骤
 
@@ -40,7 +40,7 @@ target/release/strocasso --store ./mystore serve-http --port 8080
 - 乐观并发：apply 携带 base_commit；过期 → `base_commit_stale` + `changes_since_base`（retry-on-stale，非 rebase）。
 - 幂等：`--idempotent` / MCP `idempotent:true` → 键 (actor, scene, ops_hash)；响应丢失重试安全。
 - 手势：预览非权威（WS 广播），end 单 commit（C-16）。
-- 持久化：state.json/gate.json 原子 tmp+rename；重启后 stay 基准从持久化上次解重建。
+- 持久化：meta.redb（head 行级 CAS + commits/meta 表，ACID 事务）+ 每 commit 快照文件 + gate.json；重启后 stay 基准从持久化上次解重建。存量 state.json 自动迁移。
 
 ## 闸门（本地 stub）
 
