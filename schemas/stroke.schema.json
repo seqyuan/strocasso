@@ -143,6 +143,7 @@
       "format": "int64"
     }
   },
+  "additionalProperties": false,
   "definitions": {
     "Brush": {
       "type": "object",
@@ -157,7 +158,8 @@
           "format": "uint64",
           "minimum": 0.0
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Closure": {
       "type": "string",
@@ -200,7 +202,8 @@
           "default": "uniform",
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "EconomyCost": {
       "description": "几何经济成本。**内核权威推导**（design v0.6.1 §8.3，geometry_v1）： 提交时 caller 供给值被覆盖；SourceTag = computed:geometry_v1（C-02）。",
@@ -227,7 +230,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Geometry": {
       "type": "object",
@@ -255,7 +259,8 @@
         "type": {
           "$ref": "#/definitions/GeometryKind"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "GeometryKind": {
       "type": "string",
@@ -284,10 +289,21 @@
     },
     "PrimitiveKind": {
       "description": "图元类型（审稿 P2.6）：内核侧展开为闭合 bezier，agent 不再手写四段 cubic。",
-      "type": "string",
-      "enum": [
-        "circle",
-        "ellipse"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "circle",
+            "ellipse"
+          ]
+        },
+        {
+          "description": "矩形（反馈修复）：rx/ry = 半宽/半高；展开为 4 段直线 cubic（1+3k=13 控制点）。",
+          "type": "string",
+          "enum": [
+            "rect"
+          ]
+        }
       ]
     },
     "PrimitiveSpec": {
@@ -312,6 +328,11 @@
         "kind": {
           "$ref": "#/definitions/PrimitiveKind"
         },
+        "rot": {
+          "description": "旋转角（度；屏幕坐标，正 = 顺时针）。0 时省略序列化，旧 canonical 逐字节不变（C-10）。",
+          "type": "number",
+          "format": "double"
+        },
         "rx": {
           "type": "number",
           "format": "double"
@@ -320,7 +341,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Provenance": {
       "description": "操作来源（审计）。Option 恒序列化为 null，保证 canonical 稳定。",
@@ -406,7 +428,8 @@
         "role": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "StrokeIntent": {
       "type": "object",
@@ -423,7 +446,8 @@
           "default": "low",
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "StrokeState": {
       "type": "string",
@@ -476,7 +500,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     }
   }
 }

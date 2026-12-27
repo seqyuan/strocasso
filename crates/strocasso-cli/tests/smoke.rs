@@ -433,3 +433,103 @@ fn serve_http_multi_writer_cli_direct() {
     }
     assert!(synced, "serve watcher 同步 CLI 直写 head");
 }
+
+/// review P2：selfcheck（可区分失败原因）、call 镜像、apply --dry-run、多 store 参数。
+#[test]
+fn review_selfcheck_call_dry_run_and_store_param() {
+    let store = tmp_store("review");
+    // 未初始化 → store_uninitialized（exit 1，可区分原因）
+    let out = bin()
+        .arg("--store")
+        .arg(&store)
+        .arg("selfcheck")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["reason"], "store_uninitialized");
+
+    // init → selfcheck ok：6 工具 + 2 资源 + scene_info 可读
+    let _ = run(&store, &["init"]);
+    let v = run(&store, &["selfcheck"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["tools"], 6);
+    assert_eq!(v["resources"], 2);
+    assert_eq!(v["scene_id"], "s_001");
+    assert_eq!(v["head"], "cm_0001");
+
+    // call 镜像：scene_info
+    let v = run(&store, &["call", "scene_info", "--json", "{}"]);
+    assert_eq!(v["scene_id"], "s_001");
+
+    // call apply_ops dry_run：不移动 head
+    let ops = json!([
+        {"op": "add_stroke", "stroke": {"id": "s1",
+            "geometry": {"type": "polyline", "control_points": [[0.1, 0.1], [0.2, 0.2]], "closure": "open"}}}
+    ]);
+    let args = json!({"actor": "cli", "preview": false, "dry_run": true, "ops": ops});
+    let v = run(&store, &["call", "apply_ops", "--json", &args.to_string()]);
+    assert_eq!(v["status"], "dry_run", "{v}");
+    assert_eq!(v["head"], "cm_0001");
+    assert_eq!(v["diff"]["added"][0], "s1");
+
+    // CLI apply --dry-run 等价
+    let f = store.join("ops_dry.json");
+    std::fs::write(&f, serde_json::to_vec(&ops).unwrap()).unwrap();
+    let v = run(
+        &store,
+        &[
+            "apply",
+            "--ops",
+            f.to_str().unwrap(),
+            "--dry-run",
+            "--actor",
+            "cli",
+        ],
+    );
+    assert_eq!(v["status"], "dry_run", "{v}");
+    assert_eq!(
+        run(&store, &["info"])["head"],
+        "cm_0001",
+        "dry_run 不移动 head"
+    );
+
+    // 多 store：store 参数指向新目录 → 自动 init 新场景，不污染默认 store
+    let store2 = store.join("pelican2");
+    let args = json!({
+        "store": store2.display().to_string(),
+        "actor": "cli", "preview": false, "ops": ops
+    });
+    let v = run(&store, &["call", "apply_ops", "--json", &args.to_string()]);
+    assert_eq!(v["status"], "committed", "{v}");
+    let si = run(
+        &store,
+        &[
+            "call",
+            "scene_info",
+            "--json",
+            &json!({"store": store2.display().to_string()}).to_string(),
+        ],
+    );
+    assert_eq!(si["scene_id"], "pelican2");
+    assert_eq!(si["head"], "cm_0002");
+    assert_eq!(
+        run(&store, &["info"])["head"],
+        "cm_0001",
+        "默认 store 不受影响"
+    );
+
+    // call 未知工具 → 结构化错误
+    let out = bin()
+        .arg("--store")
+        .arg(&store)
+        .args(["call", "no_such_tool", "--json", "{}"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["error"].as_str().unwrap().contains("unknown tool"));
+
+    std::fs::remove_dir_all(&store).ok();
+}

@@ -12,15 +12,17 @@ cargo build -p strocasso-cli  # → target/debug/strocasso
 | 命令 | 说明 |
 |---|---|
 | `strocasso [--store DIR] init [--id s_001]` | 初始化空场景（画布 1200×800） |
-| `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent] [--preview]` | 事务；ops 为 JSON 数组文件；成功打印 TxResult（`--preview` 附 preview_png_base64），失败打印结构化错误（exit 1）。**遇 store_locked 自动转发运行中的 serve-http**（审稿 P5.5） |
+| `strocasso apply --ops FILE [--base CM] [--actor A] [--intent T] [--idempotent] [--preview] [--dry-run]` | 事务；ops 为 JSON 数组文件；成功打印 TxResult（`--preview` 附 preview_png_base64），失败打印结构化错误（exit 1）。`--dry-run` 只校验+求解不提交（不移动 head，不转发）。**遇 store_locked 自动转发运行中的 serve-http**（审稿 P5.5） |
 | `strocasso describe [--lod relations\|regions\|full] [--include-computed]` | 结构化描述（Kernel 单源，C-03） |
 | `strocasso render [--mode formal\|draft\|line_only\|underdrawing\|debug] --out FILE.png` | headless 渲染 |
 | `strocasso critique TARGET [--loop inner\|outer] [--questions Q1,Q2] [--seed N] [--roles R1,R2]` | B0 Critic 测量（C-07：不提交、不移动 head、state.json 不重写；证据落 `evidence/`） |
 | `strocasso info` | head/branch/mode/layers/economy/dod |
 | `strocasso gate requests` | 待审批请求 |
 | `strocasso gate approve --request REQ_ID` | 人工签发 token（打印 JSON；**走 env/stdin 传递，不落 argv**，C-08） |
-| `strocasso serve` | MCP stdio 服务（agent 接入） |
+| `strocasso serve` | MCP stdio 服务（agent 接入；store 目录不存在时自动 init） |
 | `strocasso serve-http [--port 8080]` | REST/WS + 画布（`http://127.0.0.1:8080/`） |
+| `strocasso call <tool> --json '<args>'` | **官方降级客户端**：直接调用 MCP 工具（apply_ops/query/branch_op/freeze/export/scene_info），复用同一套处理器与参数；`--json -` 或缺省读 stdin，`@file` 读文件；宿主未加载 MCP 时用它，不必自写 JSON-RPC |
+| `strocasso selfcheck` | 自检：store 可读/可写 → MCP 装配 → 6 工具 + 2 资源 → scene_info 可读；失败给出可区分 `reason`（`store_uninitialized` / `store_not_writable` / `mcp_init_failed` / `tools_mismatch` / `scene_info_failed`），exit 1 |
 
 ## 示例
 
@@ -80,6 +82,20 @@ strocasso critique st_012 --loop outer --questions "闭合完整?"  # 外环 VLM
 
 外环凭据运行时读 pi `models.json`（alibailian/qwen4-max，`enable_thinking:false`）。
 校准报告：`eval/results/b0_report.md`（艺术线条 vs QuickDraw 域差）。
+
+## 官方降级客户端（`call`）与自检
+
+```bash
+# 宿主（WorkBuddy/Claude Desktop 等）未加载 MCP 时的官方替代路径：同一套处理器
+strocasso --store $S call scene_info --json '{}'
+strocasso --store $S call apply_ops --json '{"actor":"cli","preview":false,"ops":[...]}'
+
+# 多场景：store 作为参数（新目录自动 init，不必另起服务/覆盖原画）
+strocasso --store $S call apply_ops --json '{"store":"/tmp/pelican2","actor":"cli","ops":[...]}'
+
+# 安装/部署后自检（可区分失败原因；安装脚本末尾建议执行）
+strocasso --store $S selfcheck
+```
 
 ## 退出码与错误
 

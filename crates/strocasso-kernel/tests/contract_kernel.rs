@@ -2188,3 +2188,348 @@ fn p9_diffusion_stream_progress_and_content_only() {
     assert_eq!(raster.kind, ElementType::RasterLayer);
     assert!(outcome.tx().is_some());
 }
+
+/// 编辑闭环（使用者反馈修复）：remove_stroke / set_z（stroke 与 element）/ 未知字段拒绝。
+#[test]
+fn feedback_remove_stroke_set_z_and_strict_unknown_fields() {
+    let mut k = kernel();
+    k.apply_ops(
+        "a",
+        "两层同 z",
+        vec![
+            op(json!({"op":"add_stroke","stroke":{"id":"neck_white","z":10,
+                "geometry":{"type":"polyline","control_points":[[0.1,0.1],[0.2,0.2]],"closure":"open"}}})),
+            op(json!({"op":"add_stroke","stroke":{"id":"neck_base","z":10,
+                "geometry":{"type":"polyline","control_points":[[0.3,0.3],[0.4,0.4]],"closure":"open"}}})),
+        ],
+        None,
+        None,
+    )
+    .unwrap();
+
+    // set_z：stroke 改层级（不必回滚重画）
+    k.apply_ops(
+        "a",
+        "raise white",
+        vec![op(json!({"op":"set_z","id":"neck_white","z":20}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("neck_white")];
+    assert_eq!(st.z, 20);
+    assert!(!st.detached, "set_z 不是几何编辑，不触发 detached");
+
+    // set_z：element 同权寻址
+    add_main(&mut k);
+    k.apply_ops(
+        "a",
+        "el z",
+        vec![op(json!({"op":"set_z","id":"el_main","z":-3}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(k.scene().elements[&ElementId::from("el_main")].z, -3);
+
+    // 未知 id → 结构化拒绝
+    let r = k.apply_ops(
+        "a",
+        "bad id",
+        vec![op(json!({"op":"set_z","id":"nope","z":1}))],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::UnknownElement(_))));
+
+    // remove_stroke：删除笔触 + 清理引用它的约束（diff.removed 可见）
+    k.apply_ops(
+        "a",
+        "ref",
+        vec![op(
+            json!({"op":"set_constraint","id":"c_ref","subject":"neck_white","type":"coincide",
+            "object":"neck_base","params":{"subject_anchor":"center","object_anchor":"center"},
+            "priority":"weak"}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(k
+        .scene()
+        .constraints
+        .contains_key(&ConstraintId::from("c_ref")));
+    let res = k
+        .apply_ops(
+            "a",
+            "del",
+            vec![op(json!({"op":"remove_stroke","id":"neck_white"}))],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(res.diff.removed.contains(&"neck_white".to_string()));
+    assert!(!k
+        .scene()
+        .strokes
+        .contains_key(&StrokeId::from("neck_white")));
+    assert!(
+        !k.scene()
+            .constraints
+            .contains_key(&ConstraintId::from("c_ref")),
+        "引用被删笔触的约束一并清理"
+    );
+
+    // 重复删除 → 拒绝
+    let r = k.apply_ops(
+        "a",
+        "del again",
+        vec![op(json!({"op":"remove_stroke","id":"neck_white"}))],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::UnknownElement(_))));
+
+    // 未知字段拒绝：set_stroke_style 写 z（以前静默 no-op）；stroke 内拼错字段
+    let bad: Result<Op, _> =
+        serde_json::from_value(json!({"op":"set_stroke_style","id":"neck_base","z":30}));
+    assert!(
+        bad.is_err(),
+        "set_stroke_style 的未知字段 z 必须拒绝而非静默成功"
+    );
+    let bad: Result<Op, _> = serde_json::from_value(json!({
+        "op":"add_stroke",
+        "stroke":{"id":"s_bad","z_index":3,
+            "geometry":{"type":"polyline","control_points":[[0.1,0.1]],"closure":"open"}}
+    }));
+    assert!(bad.is_err(), "stroke 内未知字段必须拒绝");
+    let bad: Result<Op, _> =
+        serde_json::from_value(json!({"op":"remove_stroke","id":"x","bogus":1}));
+    assert!(bad.is_err(), "op 顶层未知字段必须拒绝");
+}
+
+/// 使用者反馈修复：图元旋转（rot，度，顺时针）与矩形图元（kind=rect，rx/ry 半宽半高）。
+#[test]
+fn feedback_primitive_rot_and_rect() {
+    let mut k = kernel();
+    // 旋转椭圆：rot=90 → 起点 (cx+rx, cy) 绕中心转到 (cx, cy+rx)（屏幕顺时针）
+    k.apply_ops(
+        "a",
+        "rot ellipse",
+        vec![op(
+            json!({"op":"add_primitive","id":"ell_rot","kind":"ellipse",
+            "center":[0.5,0.5],"rx":0.3,"ry":0.1,"rot":90}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("ell_rot")];
+    let p0 = st.geometry.control_points[0];
+    assert!(
+        (p0[0] - 0.5).abs() < 1e-9 && (p0[1] - 0.8).abs() < 1e-9,
+        "rotated anchor: {p0:?}"
+    );
+    assert_eq!(st.primitive.unwrap().rot, 90.0);
+
+    // 矩形：13 控制点（4 段直线 cubic），闭合，四角就位
+    k.apply_ops(
+        "a",
+        "rect",
+        vec![op(json!({"op":"add_primitive","id":"box","kind":"rect",
+            "center":[0.5,0.5],"rx":0.2,"ry":0.1}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("box")];
+    assert_eq!(st.geometry.control_points.len(), 13);
+    assert_eq!(st.geometry.closure, Closure::Closed);
+    let has = |x: f64, y: f64| {
+        st.geometry
+            .control_points
+            .iter()
+            .any(|p| (p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9)
+    };
+    assert!(
+        has(0.3, 0.4) && has(0.7, 0.4) && has(0.7, 0.6) && has(0.3, 0.6),
+        "rect corners: {:?}",
+        st.geometry.control_points
+    );
+
+    // set_primitive 改 rot / rx / ry → 再生成
+    k.apply_ops(
+        "a",
+        "rot update",
+        vec![op(
+            json!({"op":"set_primitive","id":"box","rot":90,"rx":0.2,"ry":0.05}),
+        )],
+        None,
+        None,
+    )
+    .unwrap();
+    let st = &k.scene().strokes[&StrokeId::from("box")];
+    let sp = st.primitive.unwrap();
+    assert_eq!((sp.rot, sp.rx, sp.ry), (90.0, 0.2, 0.05));
+    // 旋转 90° 后 0.2×0.05 的横矩形变竖矩形：角点 (0.45,0.3)/(0.55,0.3)/(0.55,0.7)/(0.45,0.7)
+    let has = |x: f64, y: f64| {
+        st.geometry
+            .control_points
+            .iter()
+            .any(|p| (p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9)
+    };
+    assert!(
+        has(0.45, 0.3) && has(0.55, 0.3) && has(0.55, 0.7) && has(0.45, 0.7),
+        "rotated rect corners: {:?}",
+        st.geometry.control_points
+    );
+
+    // rect 缺 rx/ry → 拒绝
+    let r = k.apply_ops(
+        "a",
+        "bad rect",
+        vec![op(
+            json!({"op":"add_primitive","id":"b","kind":"rect","center":[0.5,0.5],"rx":0.1}),
+        )],
+        None,
+        None,
+    );
+    assert!(matches!(r, Err(KernelError::Rejected { .. })));
+}
+
+/// review：apply_ops dry_run（validate_ops）不提交/不移动 head；undo_last/redo 简写；
+/// redo 栈随 workstate 持久化；op schema 每个变体带 example。
+#[test]
+fn review_validate_ops_undo_redo_and_schema_examples() {
+    let mut k = kernel();
+    let ops = vec![op(json!({"op":"add_stroke","stroke":{"id":"s1",
+        "geometry":{"type":"polyline","control_points":[[0.1,0.1],[0.2,0.2]],"closure":"open"}}}))];
+    let head0 = k.head();
+
+    // 干跑：有效 → valid + diff，但 head/scene 不变
+    let rep = k.validate_ops("a", &ops, None).unwrap();
+    assert!(rep.valid);
+    assert!(rep.diff.added.contains(&"s1".to_string()));
+    assert_eq!(k.head(), head0);
+    assert!(k.scene().strokes.is_empty());
+
+    // 干跑：域校验失败 → 与提交路径同一套结构化拒绝
+    let bad = vec![op(json!({"op":"add_stroke","stroke":{"id":"bad",
+        "geometry":{"type":"polyline","control_points":[[9.0,9.0],[0.2,0.2]],"closure":"open"}}}))];
+    assert!(matches!(
+        k.validate_ops("a", &bad, None),
+        Err(KernelError::Rejected { .. })
+    ));
+    assert_eq!(k.head(), head0);
+
+    // 提交 3 笔
+    k.apply_ops("a", "c1", ops.clone(), None, None).unwrap();
+    let head1 = k.head();
+    // 干跑：过期 base 拒绝（同 retry-on-stale 语义）
+    assert!(matches!(
+        k.validate_ops("a", &ops, Some(head0)),
+        Err(KernelError::StaleBase { .. })
+    ));
+    k.apply_ops(
+        "a",
+        "c2",
+        vec![op(json!({"op":"set_z","id":"s1","z":10}))],
+        None,
+        None,
+    )
+    .unwrap();
+    k.apply_ops(
+        "a",
+        "c3",
+        vec![op(json!({"op":"set_z","id":"s1","z":20}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let head3 = k.head();
+    assert_eq!(k.scene().strokes[&StrokeId::from("s1")].z, 20);
+
+    // undo_last 2 → 回到 head1；场景回到 z=0
+    let r = k
+        .branch_op("a", BranchOp::UndoLast { steps: Some(2) })
+        .unwrap();
+    assert_eq!(r["head"], json!(head1));
+    assert_eq!(k.head(), head1);
+    assert_eq!(k.scene().strokes[&StrokeId::from("s1")].z, 0);
+    // redo → head3（z=20）
+    let r = k.branch_op("a", BranchOp::Redo).unwrap();
+    assert_eq!(r["head"], json!(head3));
+    assert_eq!(k.head(), head3);
+    assert_eq!(k.scene().strokes[&StrokeId::from("s1")].z, 20);
+    // redo 栈空 → 结构化拒绝
+    assert!(matches!(
+        k.branch_op("a", BranchOp::Redo),
+        Err(KernelError::Rejected { .. })
+    ));
+    // undo_last 到初始 commit → 拒绝（无 parent）
+    assert!(matches!(
+        k.branch_op("a", BranchOp::UndoLast { steps: Some(99) }),
+        Err(KernelError::Rejected { .. })
+    ));
+    assert_eq!(k.head(), head3, "失败不得改 head");
+
+    // 新提交清空 redo 栈
+    k.branch_op("a", BranchOp::UndoLast { steps: None })
+        .unwrap();
+    k.apply_ops(
+        "a",
+        "new",
+        vec![op(json!({"op":"set_z","id":"s1","z":30}))],
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        k.branch_op("a", BranchOp::Redo),
+        Err(KernelError::Rejected { .. })
+    ));
+
+    // redo 栈持久化：rollback 后重载 → redo 仍可用
+    let dir = tempfile::tempdir().unwrap();
+    let mut kp = kernel();
+    kp.apply_ops("a", "c1", ops.clone(), None, None).unwrap();
+    let h1 = kp.head();
+    kp.apply_ops(
+        "a",
+        "c2",
+        vec![op(json!({"op":"set_z","id":"s1","z":5}))],
+        None,
+        None,
+    )
+    .unwrap();
+    let h2 = kp.head();
+    kp.save(dir.path()).unwrap();
+    let load = || {
+        Kernel::load(
+            dir.path(),
+            Arc::new(StubMetrics),
+            Arc::new(InMemoryEvidence::new()),
+            Arc::new(LocalGateStub::new()),
+        )
+        .unwrap()
+    };
+    let mut k1 = load();
+    let r = k1
+        .branch_op("a", BranchOp::Rollback { commit: h2.clone() })
+        .unwrap();
+    assert_eq!(r["head"], json!(h1));
+    let mut k2 = load();
+    let r = k2.branch_op("a", BranchOp::Redo).unwrap();
+    assert_eq!(r["head"], json!(h2));
+
+    // op schema：每个变体都有 example，且 example 的 op 与变体一致
+    let schema = strocasso_kernel::op_schema_value();
+    let variants = schema["oneOf"].as_array().unwrap();
+    assert!(variants.len() >= 23, "variants: {}", variants.len());
+    for v in variants {
+        let name = v["properties"]["op"]["enum"][0].as_str().unwrap();
+        let ex = &v["examples"][0];
+        assert!(ex.is_object(), "{name} missing example");
+        assert_eq!(ex["op"], json!(name), "{name} example op mismatch");
+    }
+}

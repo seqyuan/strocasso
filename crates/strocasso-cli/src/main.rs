@@ -56,6 +56,9 @@ enum Cmd {
         /// 提交后回显画面（审稿 P5.3）
         #[arg(long)]
         preview: bool,
+        /// 干跑校验：只执行+求解并打印 diff/solver_facts，不提交、不移动 head
+        #[arg(long)]
+        dry_run: bool,
     },
     /// 结构化描述（Kernel 单源，C-03）
     Describe {
@@ -109,6 +112,16 @@ enum Cmd {
         #[command(subcommand)]
         action: GateCmd,
     },
+    /// 官方降级客户端：直接调用 MCP 工具（宿主未加载 MCP 时用）
+    Call {
+        /// 工具名：apply_ops / query / branch_op / freeze / export / scene_info
+        tool: String,
+        /// JSON 参数：字符串、@file，或 - / 缺省 = stdin
+        #[arg(long)]
+        json: Option<String>,
+    },
+    /// 自检：store 可读/可写 → MCP 装配 → 6 工具 + 2 资源 → scene_info
+    Selfcheck,
 }
 
 #[derive(Subcommand)]
@@ -270,6 +283,7 @@ fn main() {
             intent,
             idempotent,
             preview,
+            dry_run,
         } => {
             let bytes =
                 std::fs::read(&ops).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
@@ -296,6 +310,33 @@ fn main() {
             };
             let parsed: Vec<Op> = serde_json::from_value(Value::Array(arr.clone()))
                 .unwrap_or_else(|e| fail(json!({"error": format!("op schema: {e}")})));
+            if dry_run {
+                // 干跑：不提交、不移动 head、不写去重表；失败与提交路径同一套结构化拒绝。
+                match load_kernel(&cli.store, gate.clone()) {
+                    Ok(k) => {
+                        let base = base.map(strocasso_types::CommitId::from);
+                        match k.validate_ops(&actor, &parsed, base) {
+                            Ok(rep) => println!(
+                                "{}",
+                                serde_json::to_string_pretty(&json!({
+                                    "status": "dry_run",
+                                    "valid": rep.valid,
+                                    "head": k.head(),
+                                    "diff": rep.diff,
+                                    "solver_facts": rep.solver_facts,
+                                    "affected_regions": rep.affected_regions,
+                                    "warnings": rep.warnings,
+                                    "hints": rep.hints,
+                                }))
+                                .unwrap()
+                            ),
+                            Err(e) => fail(e.to_json()),
+                        }
+                    }
+                    Err(e) => fail(e.to_json()),
+                }
+                return;
+            }
             let idem = if idempotent {
                 // 键必须与 apply_ops 内部一致：对解析后的 ops 规范化序列化再哈希。
                 let canonical = serde_json::to_value(&parsed)
@@ -494,6 +535,57 @@ fn main() {
             };
             std::fs::write(&out, content).unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
             println!("{}", json!({"exported": out, "format": format}));
+        }
+        Cmd::Call { tool, json } => {
+            let args_text = match json.as_deref() {
+                None | Some("-") => {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .unwrap_or_else(|e| fail(json!({"error": e.to_string()})));
+                    buf
+                }
+                Some(s) if s.starts_with('@') => std::fs::read_to_string(&s[1..])
+                    .unwrap_or_else(|e| fail(json!({"error": e.to_string()}))),
+                Some(s) => s.to_owned(),
+            };
+            let args: Value = if args_text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&args_text)
+                    .unwrap_or_else(|e| fail(json!({"error": format!("json args: {e}")})))
+            };
+            let render = Some(Arc::new(
+                HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
+            ) as Arc<dyn strocasso_types::RenderBackend>);
+            let critic = Some(critic_backend(&cli.store));
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            match rt.block_on(strocasso_mcp::call_tool_once(
+                cli.store.clone(),
+                render,
+                critic,
+                &tool,
+                args,
+            )) {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
+                    Err(_) => println!("{text}"),
+                },
+                Err(e) => fail(serde_json::from_str::<Value>(&e).unwrap_or(json!({"error": e}))),
+            }
+        }
+        Cmd::Selfcheck => {
+            let render = Some(Arc::new(
+                HeadlessRenderer::new().with_glyphs(Arc::new(InterMetrics::new())),
+            ) as Arc<dyn strocasso_types::RenderBackend>);
+            let critic = Some(critic_backend(&cli.store));
+            let report = strocasso_mcp::selfcheck(cli.store.clone(), render, critic);
+            let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            if !ok {
+                std::process::exit(1);
+            }
         }
         Cmd::Gate { action } => match action {
             GateCmd::Requests => {

@@ -20,6 +20,7 @@ strocasso-evidence = { path = "../strocasso-evidence" }
 strocasso-gate = { path = "../strocasso-gate" }
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 thiserror.workspace = true
 
 [lints]

@@ -146,6 +146,7 @@ pub enum Closure {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Geometry {
     #[serde(rename = "type")]
     pub kind: GeometryKind,
@@ -155,6 +156,7 @@ pub struct Geometry {
 
 /// 笔触动力学。全字段可省：中性默认（uniform/0/无断笔），见 `Default`。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Dynamics {
     #[serde(default = "uniform_profile")]
     pub speed_profile: String,
@@ -188,6 +190,7 @@ impl Default for Dynamics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Brush {
     #[serde(default = "neutral_prior")]
     pub prior: String,
@@ -210,12 +213,14 @@ impl Default for Brush {
 
 /// 声明候选：plausibility 是独立可信度，不是分布（不要求和为 1）。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SemanticCandidate {
     pub role: String,
     pub plausibility: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StrokeIntent {
     #[serde(default = "low_level")]
     pub tension: String,
@@ -249,16 +254,26 @@ impl Default for StrokeIntent {
 pub enum PrimitiveKind {
     Circle,
     Ellipse,
+    /// 矩形（反馈修复）：rx/ry = 半宽/半高；展开为 4 段直线 cubic（1+3k=13 控制点）。
+    Rect,
 }
 
 /// 图元规格（归一化坐标，C-10）。展开几何的权威来源；用户编辑后 detached（C-11）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PrimitiveSpec {
     pub kind: PrimitiveKind,
     pub cx: f64,
     pub cy: f64,
     pub rx: f64,
     pub ry: f64,
+    /// 旋转角（度；屏幕坐标，正 = 顺时针）。0 时省略序列化，旧 canonical 逐字节不变（C-10）。
+    #[serde(default, skip_serializing_if = "rot_is_zero")]
+    pub rot: f64,
+}
+
+fn rot_is_zero(r: &f64) -> bool {
+    *r == 0.0
 }
 
 /// 线帽（审稿 P5.1）。None = butt（tiny-skia 默认，旧行为）。
@@ -305,6 +320,7 @@ impl LineJoin {
 /// 审稿 P5.1：fill 与描边色分离 + 线帽/连接。新字段均 `skip_serializing_if=None`，
 /// 未设置时 canonical JSON 与旧版逐字节一致（C-10 重放不变）。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StrokeStyle {
     /// #RRGGBB（op 层校验；渲染/导出白名单兜底，C-15）。
     #[serde(default = "default_stroke_color")]
@@ -344,6 +360,7 @@ impl Default for StrokeStyle {
 /// 几何经济成本。**内核权威推导**（design v0.6.1 §8.3，geometry_v1）：
 /// 提交时 caller 供给值被覆盖；SourceTag = computed:geometry_v1（C-02）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EconomyCost {
     #[serde(default)]
     pub total: f64,
@@ -446,6 +463,7 @@ pub enum CoordinateSpace {
 /// 最小输入只需 id + geometry；其余字段中性默认（LLM 可操作性，审稿 P1.2）。
 /// economy_cost 由内核在提交时权威推导，输入值被覆盖。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Stroke {
     pub id: StrokeId,
     pub geometry: Geometry,

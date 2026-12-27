@@ -64,7 +64,7 @@ CLI ──进程内──▶ 组合根 ─────────────�
 | kernel | 场景权威：commit DAG/head CAS/apply_ops/幂等/describe 单源/图表展开/手势合并 |
 | render | tiny-skia headless 确定性光栅 + computed 几何量（geometry_v1） |
 | jobs | 长任务句柄 + 事件总线；变更型 job 三分支验证（C-05）；SidecarCritic 适配器 |
-| mcp | rmcp 6 工具面（agent 适配器） |
+| mcp | rmcp 6 工具 + 文档资源（agent 适配器） |
 | rest | axum REST/WS + 最小画布（UI 适配器） |
 | cli | 组合根：init/apply/describe/render/critique/info/gate/serve/serve-http |
 | xtask | schema-gen（schemas 单一事实源）+ dep-check（依赖铁律） |

@@ -21,13 +21,22 @@ source /annogene/data2/bioinfo/PMO/yuanzan/project/comm/commander_test/bin/env.s
 # 2. 构建
 cd strocasso && cargo build --release -p strocasso-cli
 
-# 3. 初始化状态目录
+# 3. 初始化状态目录（MCP serve 首次访问新目录也会自动 init；init 可显式指定 --id/--canvas）
 target/release/strocasso --store ./mystore init
 
-# 4a. agent 接入（MCP stdio）——客户端配置示例：
+# 3b. 自检（安装脚本末尾建议执行；失败给出可区分 reason，exit 1）
+target/release/strocasso --store ./mystore selfcheck
+#   ok=false 时 reason ∈ store_uninitialized / store_not_writable /
+#   mcp_init_failed / tools_mismatch / scene_info_failed
+
+# 4a. agent 接入（MCP stdio）——客户端配置示例（command 用绝对路径）：
 #   { "mcpServers": { "strocasso": {
 #       "command": "/path/to/strocasso",
 #       "args": ["--store", "/path/to/mystore", "serve"] } } }
+# 注意：多数宿主（如 WorkBuddy）只写 mcp.json 不会热加载，需在连接器管理里
+# 点「信任/启用」并新开会话；验收：会话里能列出 6 工具（apply_ops/query/branch_op/
+# freeze/export/scene_info）。宿主不可用时用官方镜像：strocasso call <tool> --json '<args>'。
+# 多场景：工具参数带 store:"/other/dir" 即可切/建新场景，无需改 mcp.json 或重启服务。
 target/release/strocasso --store ./mystore serve
 
 # 4b. 人机同编（REST/WS + 画布）

@@ -15,7 +15,10 @@ use strocasso_types::{
     geometry_metrics, Element, ElementId, ElementState, ElementType, GlyphSource, PathCmd, Rect,
     RenderBackend, RenderMode, Scene, StrokeState,
 };
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
+use tiny_skia::{
+    Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as SkRect,
+    Transform,
+};
 
 pub const RENDERER_VERSION: &str = "renderer_v1";
 
@@ -73,6 +76,25 @@ impl HeadlessRenderer {
             .map_err(|e| RenderError::Png(e.to_string()))?;
         self.cache.lock().unwrap().insert(key, bytes.clone());
         Ok(bytes)
+    }
+
+    /// 渲染 PNG；`max_px` = 最长边像素上限（缩略图；None 或 ≥原图 → 原尺寸）。
+    /// 缩略图不进内容寻址缓存（缓存键不含尺寸；直接由 pixmap 缩放编码）。
+    pub fn render_png_sized(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+        mode: RenderMode,
+        max_px: Option<u32>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let Some(max_px) = max_px.filter(|m| *m > 0) else {
+            return self.render_png(scene, values, mode);
+        };
+        let pixmap = self.pixmap(scene, values, mode)?;
+        let scaled = scale_pixmap(&pixmap, max_px);
+        scaled
+            .encode_png()
+            .map_err(|e| RenderError::Png(e.to_string()))
     }
 
     pub fn pixmap(
@@ -441,6 +463,18 @@ impl RenderBackend for HeadlessRenderer {
             .map_err(|e| e.to_string())
     }
 
+    /// 预览瘦身：最长边 ≤ max_px 的缩略图（双线性缩放）。
+    fn raster_sized(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+        mode: RenderMode,
+        max_px: Option<u32>,
+    ) -> Result<Vec<u8>, String> {
+        self.render_png_sized(scene, values, mode, max_px)
+            .map_err(|e| e.to_string())
+    }
+
     /// C-15：SVG 导出（消毒）。
     fn export_svg(
         &self,
@@ -449,6 +483,35 @@ impl RenderBackend for HeadlessRenderer {
     ) -> Result<String, String> {
         export_svg(scene, values).map_err(|e| e.to_string())
     }
+}
+
+/// 缩略图缩放：最长边缩到 max_px（双线性；白底）。原图已 ≤max_px → 克隆原图。
+fn scale_pixmap(src: &Pixmap, max_px: u32) -> Pixmap {
+    let (w, h) = (src.width(), src.height());
+    let longest = w.max(h);
+    if longest <= max_px {
+        return src.clone();
+    }
+    let s = max_px as f32 / longest as f32;
+    let nw = ((w as f32 * s).round() as u32).max(1);
+    let nh = ((h as f32 * s).round() as u32).max(1);
+    let Some(mut out) = Pixmap::new(nw, nh) else {
+        return src.clone();
+    };
+    out.fill(Color::WHITE);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &paint,
+        Transform::from_scale(s, s),
+        None,
+    );
+    out
 }
 
 /// C-15：SVG 导出（导出半）。自生成干净 SVG：文本 XML escape、颜色白名单、

@@ -1,36 +1,64 @@
-# Strocasso MCP 工具面（6 端点）
+# Strocasso MCP 工具面（6 工具 + 2 文档资源）
 # 权威状态在 Kernel；MCP 是 agent 接口，不是唯一接口（REST/WS 给 UI，CLI 给 CI）。
 # 错误为结构化 JSON 字符串（含 repair_options，C-14）。
 # 长任务：内环 critique 同步；外环 request_critique 经 job 异步（B0）；变更型 job 经 REST /mutations（A2）。
+# tools/list 内嵌完整 Op 联合 JSON Schema（schemars 自包含，每个变体带 examples）；未知字段一律拒绝。
+# resources/list + resources/read 暴露 cookbook.md 与本文档（编译期嵌入二进制，不依赖网络/仓库）。
+# 所有工具都接受可选 store 参数（目标 store 目录；缺省=服务 --store；不存在/空目录自动 init 新场景）。
+# 官方降级客户端：strocasso call <tool> --json '<args>'（复用同一套 MCP 处理器）。
 
 transport: stdio
 server: strocasso serve --store <dir>
+
+resources:
+  - uri: strocasso://docs/cookbook.md
+    name: cookbook
+    mimeType: text/markdown
+    description: 面向 agent 的作画指南：隐藏规则、样式字段、小步回路、约束与回放。
+  - uri: strocasso://docs/mcp_tools.yaml
+    name: mcp_tools
+    mimeType: application/yaml
+    description: 本文档（工具参数形状、Op 联合语义、branch_op、错误契约）。
 
 tools:
   - name: apply_ops
     description: >
       Atomic transaction. Prefer small incremental commits (8-20 ops), then look at the
-      returned preview_png_base64 (or query render) before continuing. Returns tx result
-      (diff + solver_facts + warnings + hints + preview) or structured rejection with
-      repair_options. retry-on-stale (not rebase).
+      returned preview_png_base64 (or preview_path / query render) before continuing. Returns
+      tx result (diff + solver_facts + warnings + hints + preview) or structured rejection
+      with repair_options. retry-on-stale (not rebase). Unknown fields in any op are rejected
+      (silent typos are impossible). dry_run:true validates + simulates without committing
+      (same rejection contract, head unchanged).
     inputSchema:
       type: object
       required: [actor, ops]
       properties:
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store；不存在/空目录自动 init 新场景）" }
         actor: { type: string }
         intent: { type: string, default: "" }
         ops:
           type: array
+          description: "Op 联合（tools/list 内嵌完整 oneOf schema，每变体带 examples）"
           items: { $ref: "#/$defs/Op" }
         base_commit: { type: string, description: "乐观并发基准；过期 → base_commit_stale + changes_since_base" }
         idempotent:
           type: boolean
           default: false
           description: "构造幂等键 (actor, scene, ops_hash)；同键同 ops 返原结果 + current_head（C-06）"
+        dry_run:
+          type: boolean
+          default: false
+          description: "干跑校验：执行+求解并返回 diff/solver_facts，不提交、不移动 head、不写去重表；拒绝契约与提交一致"
         preview:
           type: boolean
           default: true
-          description: "提交后回显画面（preview_png_base64，审稿 P5.3）；渲染失败不阻断提交"
+          description: "提交后回显画面（审稿 P5.3）；渲染失败不阻断提交"
+        preview_max_px:
+          type: integer
+          description: "预览缩略图最长边像素上限（压缩 base64 体积；缺省原尺寸）"
+        preview_path:
+          type: string
+          description: "预览落盘路径：给出则写 PNG 文件并返回 preview_path/preview_bytes，不回 base64"
 
   - name: query
     description: Structural queries never block on render/evidence (C-03).
@@ -38,6 +66,7 @@ tools:
       type: object
       required: [kind]
       properties:
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store）" }
         kind:
           type: string
           enum: [describe, what_is_at, explain_constraint, list_unresolved, resolve,
@@ -59,18 +88,34 @@ tools:
             request_critique: {target, loop? (缺省 outer), questions?, seed?, roles?, actor?}
               → {job_id, poll}（外环 VLM 异步，JobKind::critique）;
             job: {id} → {job, result}（轮询至 succeeded）;
-            render{mode?}: → {png_base64, mime, mode, canvas}（A0 已开放，审稿 P5.3，agent 的眼睛）;
+            render{mode?, max_px?, path?}: → {png_base64, mime, mode, canvas} 或 {path, bytes, ...}
+              （path = 落盘不回 base64；max_px = 缩略图最长边上限；审稿 P5.3，agent 的眼睛）;
             propose_strokes: not_available_in_A0（B1）
 
   - name: branch_op
-    description: "branch / rollback / adopt (gated) / diff"
+    description: >
+      Branch operations — args are FLAT (top-level branch_op tag, no nested "op" object).
+      branch: {branch_op:"branch", name, from?}; rollback: {branch_op:"rollback", commit}
+      = UNDO that commit (head := commit.parent; to return to cm_0004 pass the commit made
+      AFTER it, not cm_0004 itself); undo_last: {branch_op:"undo_last", steps?} = undo last N
+      commits (default 1); redo: {branch_op:"redo"} = replay last rollback/undo_last (redo stack
+      persisted in store; cleared by a new commit); adopt: {branch_op:"adopt", branch, gate_token?}
+      (gated); diff: {branch_op:"diff", a, b}. Unknown fields rejected.
     inputSchema:
       type: object
-      required: [op]
+      required: [branch_op]
+      additionalProperties: false
       properties:
-        op:
-          type: object
-          description: '{branch_op: branch|rollback|adopt|diff, name?, from?, commit?, branch?, gate_token?, a?, b?}'
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store）" }
+        branch_op: { type: string, enum: [branch, rollback, undo_last, redo, adopt, diff] }
+        name: { type: string, description: "branch 需要：新分支名" }
+        from: { type: string, description: "branch 可选：起点 commit（缺省当前 head）" }
+        commit: { type: string, description: "rollback 需要：要撤销的 commit（head 回到它的 parent）" }
+        branch: { type: string, description: "adopt 需要：被采纳的分支名" }
+        gate_token: { type: string, description: "adopt 可选：人工审批签发的闸门 token" }
+        a: { type: string, description: "diff 需要：起点 commit" }
+        b: { type: string, description: "diff 需要：终点 commit" }
+        steps: { type: integer, description: "undo_last 可选：回退的 commit 数（缺省 1）" }
 
   - name: freeze
     description: >
@@ -80,6 +125,7 @@ tools:
       type: object
       required: [actor, targets, reason]
       properties:
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store）" }
         actor: { type: string }
         targets: { type: array, items: { type: string } }
         reason: { type: string }
@@ -87,18 +133,22 @@ tools:
         override_reason: { type: string }
 
   - name: export
-    description: "Gated (C-08): agent cannot self-sign. A0 format: scene_json."
+    description: "Gated (C-08): agent cannot self-sign. Formats: scene_json | svg (C-15 sanitized)."
     inputSchema:
       type: object
       required: [actor, format]
       properties:
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store）" }
         actor: { type: string }
-        format: { type: string, enum: [scene_json] }
+        format: { type: string, enum: [scene_json, svg] }
         gate_token: { type: string, description: "人工审批签发；走 env/stdin，不落 argv" }
 
   - name: scene_info
     description: head / branch / mode / layers / economy / dod / branches
-    inputSchema: { type: object, properties: {} }
+    inputSchema:
+      type: object
+      properties:
+        store: { type: string, description: "可选：目标 store 目录（缺省=服务 --store）" }
 
 $defs:
   Op:
@@ -109,18 +159,24 @@ $defs:
         type: string
         enum: [add_element, remove_element, set_constraint, remove_constraint, anchor,
                resize, move, set_style, set_semantic_role, placeholder, set_mode,
-               freeze, set_stroke_geometry, set_stroke_style, set_payload, ungroup, group,
+               freeze, set_stroke_geometry, set_stroke_style, remove_stroke, set_z,
+               set_payload, ungroup, group,
                add_stroke, add_primitive, set_primitive, set_canvas]
     description: >
-      op 联合（serde tag="op"）。add_element: {id?, role, type?, parent?, layer?, size?, at?,
+      op 联合（serde tag="op"，deny_unknown_fields：拼错字段名即结构化拒绝）。
+      add_element: {id?, role, type?, parent?, layer?, size?, at?,
       text?, fit_content?, style?, payload?}; set_constraint: {id?, subject, type, object?,
       params?, priority?}（type 含 coincide：subject_anchor/object_anchor∈center/first/last/tl/tr/bl/br，
       subject/object 可为元素或 stroke；stroke subject 亦支持 relative_to/absolute/align_left/align_top）; move: {id, dx?, dy?}; resize: {id, w?, h?};
       add_stroke: {stroke:{id, geometry:{type:bezier|polyline, control_points, closure}, style?, z?,
       semantic_candidates?, parent?}, coordinate_space?:normalized|px};
-      add_primitive: {id, kind:circle|ellipse, center, r?|rx?+ry?, coordinate_space?, style?, z?, parent?, layer?};
-      set_primitive: {id, center?, r?|rx?+ry?, coordinate_space?, z?}（z-only 更新 detached 亦可）;
+      add_primitive: {id, kind:circle|ellipse|rect, center, r?|rx?+ry?, rot?, coordinate_space?, style?, z?, parent?, layer?}
+      （rect: rx/ry = 半宽/半高；rot = 度，屏幕顺时针为正）;
+      set_primitive: {id, center?, r?|rx?+ry?, rot?, coordinate_space?, z?}（z-only 更新 detached 亦可）;
       set_stroke_style: {id, color?, width?, fill?, cap?, join?}（fill/cap/join 双层 Option：缺省不动、null 重置）;
+      remove_stroke: {id}（引用它的约束一并清理，记入 diff.removed）;
+      set_z: {id, z}（stroke 或 element 皆可寻址；改绘制层级 z，不改几何、不触发 detached）;
       set_canvas: {w, h}。
       绝对坐标（at/absolute）为中性逃生舱，标记 absolute_override。
-      隐藏规则见 api/cookbook.md（bezier 控制点=1+3k、闭合即填充、绘制顺序=(z,id)、px 需 coordinate_space）。
+      隐藏规则见 api/cookbook.md 或 MCP resource strocasso://docs/cookbook.md
+      （bezier 控制点=1+3k、闭合即填充、绘制顺序=(z,id)、px 需 coordinate_space）。

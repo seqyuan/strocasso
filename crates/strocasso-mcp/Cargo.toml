@@ -1,6 +1,6 @@
 [package]
 name = "strocasso-mcp"
-description = "MCP adapter: 6 tools over the kernel (agent interface; not the only interface)"
+description = "MCP adapter: 6 tools + embedded docs resources over the kernel (agent interface; not the only interface)"
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
@@ -18,6 +18,7 @@ strocasso-jobs = { path = "../strocasso-jobs" }
 rmcp = { version = "3.17", features = ["server", "macros", "transport-io"] }
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 base64.workspace = true
 tokio = { version = "1", features = ["full"] }
 

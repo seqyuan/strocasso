@@ -22,6 +22,7 @@ pub use ops::Op;
 
 use dag::{diff_scenes, CommitStore};
 use ops::{execute, Effects, ExecCtx};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,8 +50,94 @@ pub struct TxResult {
     pub current_head: Option<CommitId>,
 }
 
+/// Op 联合的自包含 JSON Schema（无 $ref；供 MCP tools/list 暴露，agent 不必翻源码）。
+/// rmcp 3.17 依赖 schemars 1.x 而 types 用 0.8，故以 serde_json::Value 桥接。
+pub fn op_schema_value() -> Value {
+    let settings = schemars::gen::SchemaSettings::draft07().with(|s| {
+        s.inline_subschemas = true;
+        s.meta_schema = None;
+    });
+    let root = settings.into_generator().into_root_schema_for::<Op>();
+    let mut v = serde_json::to_value(root.schema).expect("Op schema serializes");
+    // 每个 op 变体附一条最小可用示例（review：agent 不读源码也能一次写对字段）。
+    if let Some(variants) = v.get_mut("oneOf").and_then(Value::as_array_mut) {
+        for var in variants {
+            let name = var
+                .get("properties")
+                .and_then(|p| p.get("op"))
+                .and_then(|o| o.get("enum"))
+                .and_then(|e| e.get(0))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(name) = name {
+                if let Some(ex) = op_example(&name) {
+                    var["examples"] = json!([ex]);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// 各 op 的最小示例（schema `examples`，也是 docs 的单一事实源补充）。
+fn op_example(op: &str) -> Option<Value> {
+    Some(match op {
+        "add_element" => json!({"op":"add_element","id":"el_title","role":"title","type":"text",
+            "text":"Hello","at":{"x":100,"y":80},"size":{"w":300,"h":60}}),
+        "remove_element" => json!({"op":"remove_element","id":"el_title"}),
+        "set_constraint" => json!({"op":"set_constraint","id":"c_attach","subject":"wheel",
+            "type":"coincide","object":"fork",
+            "params":{"subject_anchor":"center","object_anchor":"last"},"priority":"required"}),
+        "remove_constraint" => json!({"op":"remove_constraint","id":"c_attach"}),
+        "anchor" => json!({"op":"anchor","id":"fork"}),
+        "resize" => json!({"op":"resize","id":"el_title","w":300,"h":60}),
+        "move" => json!({"op":"move","id":"el_title","dx":10,"dy":-5}),
+        "set_style" => json!({"op":"set_style","id":"el_title","style":{"font_size":24}}),
+        "set_semantic_role" => json!({"op":"set_semantic_role","id":"el_title","role":"headline"}),
+        "placeholder" => json!({"op":"placeholder","id":"el_sky","role":"sky","hint":"背景"}),
+        "set_mode" => json!({"op":"set_mode","mode":"production"}),
+        "set_canvas" => json!({"op":"set_canvas","w":1000,"h":1000}),
+        "freeze" => json!({"op":"freeze","targets":["s_body"],"reason":"定稿",
+            "override_reason":"人工确认"}),
+        "set_stroke_geometry" => json!({"op":"set_stroke_geometry","id":"s1",
+            "control_points":[[0.1,0.1],[0.3,0.05],[0.6,0.15],[0.9,0.1]],
+            "coordinate_space":"normalized"}),
+        "set_stroke_style" => json!({"op":"set_stroke_style","id":"s1","color":"#141414",
+            "width":3,"fill":"#ffffff","cap":"round","join":"round"}),
+        "remove_stroke" => json!({"op":"remove_stroke","id":"s1"}),
+        "set_z" => json!({"op":"set_z","id":"s1","z":20}),
+        "add_stroke" => json!({"op":"add_stroke","coordinate_space":"px","stroke":{
+            "id":"s_body","z":10,
+            "geometry":{"type":"polyline","closure":"closed",
+                "control_points":[[100,100],[300,100],[320,200],[80,200]]},
+            "style":{"color":"#141414","width":4,"fill":"#ffffff"}}}),
+        "add_primitive" => json!({"op":"add_primitive","id":"head","kind":"ellipse",
+            "center":[500,300],"rx":120,"ry":90,"rot":-15,"coordinate_space":"px","z":10,
+            "style":{"color":"#141414","width":4,"fill":"#ffffff"}}),
+        "set_primitive" => json!({"op":"set_primitive","id":"head","rot":20,"z":15}),
+        "set_payload" => json!({"op":"set_payload","id":"el_title","payload":{"text":"Hello"}}),
+        "ungroup" => json!({"op":"ungroup","id":"el_group"}),
+        "group" => json!({"op":"group","id":"el_group","ids":["el_a","el_b"],"role":"cluster"}),
+        _ => return None,
+    })
+}
+
+/// `validate_ops` / MCP `apply_ops{dry_run:true}` 干跑结果：与 TxResult 同形，
+/// 但不提交、不移动 head、不写去重表（改动可安全丢弃）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "branch_op", rename_all = "snake_case")]
+pub struct ValidationReport {
+    pub valid: bool,
+    pub diff: Diff,
+    pub solver_facts: SolverFacts,
+    pub affected_regions: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "branch_op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BranchOp {
     Branch {
         name: String,
@@ -60,6 +147,13 @@ pub enum BranchOp {
     Rollback {
         commit: CommitId,
     },
+    /// 撤销最近 n 个 commit（缺省 1）：head 沿 first-parent 回退 n 步；被撤销 head 入 redo 栈。
+    UndoLast {
+        #[serde(default)]
+        steps: Option<u32>,
+    },
+    /// 重放最近一次 rollback/undo_last（redo 栈由 store 持久化；新提交清空）。
+    Redo,
     Adopt {
         branch: String,
         #[serde(default)]
@@ -88,6 +182,8 @@ pub struct Kernel {
     tx_counter: u64,
     index: Option<index::SpatialIndex>,
     expansions: BTreeMap<ElementId, chart::ExpansionRec>,
+    /// redo 栈：rollback/undo_last 压入被撤销 head；apply_ops 新提交清空。
+    redo_stack: Vec<CommitId>,
     events: Arc<dyn EventSink>,
     gestures: BTreeMap<String, GestureSession>,
     gesture_counter: u64,
@@ -135,6 +231,7 @@ impl Kernel {
             tx_counter: 0,
             index: None,
             expansions: BTreeMap::new(),
+            redo_stack: Vec::new(),
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,
@@ -366,6 +463,15 @@ impl Kernel {
     /// 审稿 P5.3：headless 光栅（agent 的眼睛）。经 RenderBackend trait（mcp ✗→ render）；
     /// 后端未装配 → RenderUnavailable（结构查询不受影响，C-03）。不移动 head（C-17）。
     pub fn render_png(&mut self, mode: RenderMode) -> Result<Vec<u8>, KernelError> {
+        self.render_png_sized(mode, None)
+    }
+
+    /// 渲染 PNG；`max_px` = 最长边像素上限（缩略图，缺省/None = 原尺寸）。
+    pub fn render_png_sized(
+        &mut self,
+        mode: RenderMode,
+        max_px: Option<u32>,
+    ) -> Result<Vec<u8>, KernelError> {
         let render = self.render.clone().ok_or(KernelError::RenderUnavailable)?;
         let d = self.describe(Lod::Full, false);
         let values: BTreeMap<ElementId, Rect> = d
@@ -377,7 +483,7 @@ impl Kernel {
             })
             .collect();
         render
-            .raster(&self.scene, &values, mode)
+            .raster_sized(&self.scene, &values, mode, max_px)
             .map_err(KernelError::Unsupported)
     }
 
@@ -587,6 +693,7 @@ impl Kernel {
         self.scene.branch = commit.branch.clone();
         self.anchors = working_anchors;
         self.touched = fx.touched.clone();
+        self.redo_stack.clear();
         self.last_outcome = Some(outcome.clone());
         self.rebuild_index();
 
@@ -703,6 +810,122 @@ impl Kernel {
             }
         }
         Ok(result)
+    }
+
+    /// 干跑校验（MCP `apply_ops{dry_run:true}` / CLI `apply --dry-run`）：
+    /// 在克隆的工作副本上执行 ops + 求解（含图表展开），不提交、不移动 head、
+    /// 不写去重表。失败与提交路径返回同一套结构化拒绝（C-14）。
+    pub fn validate_ops(
+        &self,
+        actor: &str,
+        ops: &[Op],
+        base: Option<CommitId>,
+    ) -> Result<ValidationReport, KernelError> {
+        let head = self.head();
+        if let Some(expected) = base {
+            if expected != head {
+                let changes = match (self.store.snapshot(&expected), self.store.snapshot(&head)) {
+                    (Some((a, _)), Some((b, _))) => diff_scenes(a, b),
+                    _ => Diff::default(),
+                };
+                return Err(KernelError::StaleBase {
+                    current_head: head,
+                    changes_since_base: changes,
+                });
+            }
+        }
+        let mut working = self.scene.clone();
+        let mut working_anchors = self.anchors.clone();
+        let values = self.seed_values();
+        let ctx = ExecCtx {
+            actor,
+            fonts: self.fonts.as_ref(),
+            gate: self.gate.as_ref(),
+            evidence: self.evidence.as_ref(),
+            values: &values,
+        };
+        let fx = execute(&mut working, &mut working_anchors, ops, &ctx)?;
+        let mut outcome = self
+            .solve_scene(&working, &working_anchors, &values)
+            .map_err(map_solve_err)?;
+        let mut warnings: Vec<String> = Vec::new();
+        let chart_ids: Vec<ElementId> = working
+            .elements
+            .values()
+            .filter(|e| e.kind == ElementType::Chart)
+            .map(|e| e.id.clone())
+            .collect();
+        let mut expanded = false;
+        for cid in chart_ids {
+            let bbox = outcome.values.get(&cid).copied().unwrap_or_default();
+            let rec = self.expansions.get(&cid).cloned();
+            let (changed, mut w) =
+                chart::sync_chart(&mut working, &cid, &bbox, rec.as_ref(), self.fonts.as_ref());
+            warnings.append(&mut w);
+            if changed {
+                expanded = true;
+            }
+        }
+        if expanded {
+            outcome = self
+                .solve_scene(&working, &working_anchors, &outcome.values)
+                .map_err(map_solve_err)?;
+        }
+        let mut hints = Vec::new();
+        if !outcome.underdetermined.is_empty() {
+            hints.push(format!(
+                "underdetermined [{}]: 用弱优先级 absolute/relative 约束补自由度，避免与既有 required 关系冲突",
+                outcome.underdetermined.join(", ")
+            ));
+        }
+        let mut moved_by_solver: Vec<String> = outcome
+            .changed
+            .iter()
+            .filter(|(id, _)| !fx.touched.contains(id))
+            .map(|(id, a)| format!("{id}.{}", a.as_str()))
+            .collect();
+        for sid in &outcome.stroke_changed {
+            if !fx.touched.contains(&ElementId::from(sid.0.clone())) {
+                moved_by_solver.push(format!("{sid}.translate"));
+            }
+        }
+        let affected_regions: Vec<String> = outcome
+            .changed
+            .iter()
+            .filter_map(|(id, _)| {
+                outcome
+                    .values
+                    .get(id)
+                    .map(|r| describe::region_qualitative(r, &working.canvas))
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(ValidationReport {
+            valid: true,
+            diff: Diff {
+                added: fx.added,
+                removed: fx.removed,
+                moved: {
+                    let mut m: BTreeSet<String> = outcome
+                        .changed
+                        .iter()
+                        .map(|(id, _)| id.to_string())
+                        .collect();
+                    m.extend(outcome.stroke_changed.iter().map(|id| id.to_string()));
+                    m.into_iter().collect()
+                },
+                affected_regions: affected_regions.clone(),
+            },
+            solver_facts: SolverFacts {
+                violated: outcome.violated,
+                underdetermined: outcome.underdetermined,
+                moved_by_solver,
+            },
+            affected_regions,
+            warnings,
+            hints,
+        })
     }
 
     /// C-16：开始手势（记录基准 commit 与起始矩形）。
@@ -983,7 +1206,65 @@ impl Kernel {
                 self.scene = scene;
                 self.anchors = anchors;
                 self.last_outcome = None;
-                Ok(json!({"head": parent}))
+                self.redo_stack.push(base_head.clone());
+                Ok(json!({"head": parent, "redo_depth": self.redo_stack.len()}))
+            }
+            BranchOp::UndoLast { steps } => {
+                let n = steps.unwrap_or(1).max(1);
+                let mut target = base_head.clone();
+                let mut undone = 0u32;
+                for _ in 0..n {
+                    let c = self.store.commit(&target).ok_or(KernelError::Cas)?;
+                    let Some(parent) = c.parents.first() else {
+                        return Err(KernelError::Rejected {
+                            explanation: format!(
+                                "undo_last: {target} has no parent (already at initial commit)"
+                            ),
+                            conflicts: vec![],
+                            repair_options: vec![
+                                json!({"op": "branch_op", "branch_op": "diff", "a": "cm_0001", "b": base_head}),
+                            ],
+                        });
+                    };
+                    target = parent.clone();
+                    undone += 1;
+                }
+                self.store
+                    .move_head("main", &target)
+                    .map_err(|_| KernelError::Cas)?;
+                let (scene, anchors) = self.store.snapshot(&target).unwrap().clone();
+                self.scene = scene;
+                self.anchors = anchors;
+                self.last_outcome = None;
+                self.redo_stack.push(base_head.clone());
+                Ok(json!({"head": target, "undone": undone, "redo_depth": self.redo_stack.len()}))
+            }
+            BranchOp::Redo => {
+                let Some(target) = self.redo_stack.last().cloned() else {
+                    return Err(KernelError::Rejected {
+                        explanation: "redo: redo stack is empty".into(),
+                        conflicts: vec![],
+                        repair_options: vec![
+                            json!({"op": "branch_op", "branch_op": "diff", "a": "cm_0001", "b": base_head}),
+                        ],
+                    });
+                };
+                if self.store.snapshot(&target).is_none() {
+                    return Err(KernelError::Rejected {
+                        explanation: format!("redo: commit {target} not found in store"),
+                        conflicts: vec![],
+                        repair_options: vec![],
+                    });
+                }
+                self.redo_stack.pop();
+                self.store
+                    .move_head("main", &target)
+                    .map_err(|_| KernelError::Cas)?;
+                let (scene, anchors) = self.store.snapshot(&target).unwrap().clone();
+                self.scene = scene;
+                self.anchors = anchors;
+                self.last_outcome = None;
+                Ok(json!({"head": target, "redo_depth": self.redo_stack.len()}))
             }
             BranchOp::Adopt { branch, gate_token } => {
                 let target = json!({"branch": branch});
@@ -1015,6 +1296,7 @@ impl Kernel {
                 self.scene = scene;
                 self.anchors = anchors;
                 self.last_outcome = None;
+                self.redo_stack.clear();
                 Ok(json!({"head": bh, "adopted": branch}))
             }
             BranchOp::Diff { a, b } => {
@@ -1091,6 +1373,7 @@ impl Kernel {
             values: self.seed_values(),
             expansions: self.expansions.clone(),
             commit_counter: self.store.counter(),
+            redo_stack: self.redo_stack.clone(),
         }
     }
 
@@ -1116,6 +1399,7 @@ impl Kernel {
         self.tx_counter = loaded.work.tx_counter;
         self.touched = loaded.work.touched;
         self.expansions = loaded.work.expansions;
+        self.redo_stack = loaded.work.redo_stack;
         let values = loaded.work.values;
         self.last_outcome = self
             .solve_scene(&self.scene.clone(), &self.anchors.clone(), &values)
@@ -1170,6 +1454,7 @@ impl Kernel {
             tx_counter: p.tx_counter,
             index: None,
             expansions: p.expansions,
+            redo_stack: p.redo_stack,
             events: Arc::new(NoopSink),
             gestures: BTreeMap::new(),
             gesture_counter: 0,

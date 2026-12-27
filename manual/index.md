@@ -29,8 +29,9 @@ target/debug/strocasso --store .strocasso serve        # MCP stdio（agent 接�
 target/debug/strocasso --store .strocasso serve-http   # REST/WS + 画布（人机同编）
 ```
 
-任何 MCP 客户端（pi/annovibe、workbuddy、Claude Desktop 等）经 `serve` 接入 6 工具面：
-`apply_ops / query / branch_op / freeze / export / scene_info`。
+任何 MCP 客户端（pi/annovibe、workbuddy、Claude Desktop 等）经 `serve` 接入 6 工具面
+（`apply_ops / query / branch_op / freeze / export / scene_info`）与 2 份文档资源
+（`strocasso://docs/cookbook.md`、`strocasso://docs/mcp_tools.yaml`）。
 
 ## 深入
 

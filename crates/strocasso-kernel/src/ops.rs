@@ -1,6 +1,7 @@
 //! 操作原语（A0 子集）与工作副本执行。原子性：任何 op 失败 → 整个事务丢弃。
 
 use crate::error::KernelError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,8 +10,8 @@ use strocasso_gate::{Gate, GateOutcome};
 use strocasso_solver::Rect;
 use strocasso_types::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     AddElement {
         id: Option<String>,
@@ -158,6 +159,9 @@ pub enum Op {
         ry: Option<f64>,
         #[serde(default)]
         coordinate_space: CoordinateSpace,
+        /// 旋转角（度；正 = 屏幕顺时针）。缺省 0。
+        #[serde(default)]
+        rot: Option<f64>,
         #[serde(default)]
         style: Option<StrokeStyle>,
         /// 审稿 P6.5：分层/归属（与 add_stroke 同权；缺省 z=0/content/无 parent）。
@@ -179,11 +183,23 @@ pub enum Op {
         rx: Option<f64>,
         #[serde(default)]
         ry: Option<f64>,
+        /// 旋转角（度；正 = 屏幕顺时针）。
+        #[serde(default)]
+        rot: Option<f64>,
         #[serde(default)]
         coordinate_space: CoordinateSpace,
         /// 审稿 P6.5：z 分层（z-only 更新即使 detached 也允许）。
         #[serde(default)]
         z: Option<i64>,
+    },
+    /// 删除笔触（反馈修复）：引用它的约束一并清理（同 remove_element，不静默）。
+    RemoveStroke {
+        id: String,
+    },
+    /// 层级 z 更新（反馈修复）：元素或笔触皆可寻址（同 anchor）；不改几何、不触发 detached。
+    SetZ {
+        id: String,
+        z: i64,
     },
     /// B0 中性逃生舱（§7.5 propose_points 语义）：录入完整 stroke，不经 prior 引擎。
     /// B1 换 add_stroke(candidate_id) 流。
@@ -314,31 +330,54 @@ fn validate_style(style: &StrokeStyle) -> Result<(), KernelError> {
 /// 四段 cubic 圆/椭圆近似常数（最大径向误差 ~0.027%，geometry_v1）。
 const KAPPA: f64 = 0.5522847498307936;
 
-/// 图元展开：13 控制点（4 段 cubic），起点 (cx+rx, cy)，顺时针（屏幕坐标）。
+/// 图元展开：13 控制点（4 段 cubic）。圆/椭圆为 kappa 近似（起点 (cx+rx, cy)），
+/// 矩形为 4 段直线 cubic（角点顺时针）；随后按 `rot`（度，顺时针为正）绕中心旋转。
 fn primitive_points(sp: &PrimitiveSpec) -> Vec<[f64; 2]> {
     let (cx, cy, rx, ry) = (sp.cx, sp.cy, sp.rx, sp.ry);
-    let (kx, ky) = (rx * KAPPA, ry * KAPPA);
-    vec![
-        [cx + rx, cy],
-        [cx + rx, cy + ky],
-        [cx + kx, cy + ry],
-        [cx, cy + ry],
-        [cx - kx, cy + ry],
-        [cx - rx, cy + ky],
-        [cx - rx, cy],
-        [cx - rx, cy - ky],
-        [cx - kx, cy - ry],
-        [cx, cy - ry],
-        [cx + kx, cy - ry],
-        [cx + rx, cy - ky],
-        [cx + rx, cy],
-    ]
+    let pts: Vec<[f64; 2]> = match sp.kind {
+        PrimitiveKind::Circle | PrimitiveKind::Ellipse => {
+            let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+            vec![
+                [cx + rx, cy],
+                [cx + rx, cy + ky],
+                [cx + kx, cy + ry],
+                [cx, cy + ry],
+                [cx - kx, cy + ry],
+                [cx - rx, cy + ky],
+                [cx - rx, cy],
+                [cx - rx, cy - ky],
+                [cx - kx, cy - ry],
+                [cx, cy - ry],
+                [cx + kx, cy - ry],
+                [cx + rx, cy - ky],
+                [cx + rx, cy],
+            ]
+        }
+        PrimitiveKind::Rect => {
+            let p0 = [cx - rx, cy - ry];
+            let p1 = [cx + rx, cy - ry];
+            let p2 = [cx + rx, cy + ry];
+            let p3 = [cx - rx, cy + ry];
+            vec![p0, p0, p1, p1, p1, p2, p2, p2, p3, p3, p3, p0, p0]
+        }
+    };
+    if sp.rot == 0.0 {
+        return pts;
+    }
+    let (s, c) = sp.rot.to_radians().sin_cos();
+    pts.iter()
+        .map(|[x, y]| {
+            let (dx, dy) = (x - cx, y - cy);
+            [cx + dx * c - dy * s, cy + dx * s + dy * c]
+        })
+        .collect()
 }
 
-/// 图元域校验：中心同 stroke 出血域；半径 (0, 1.5]（归一化）。
-fn validate_primitive(cx: f64, cy: f64, rx: f64, ry: f64) -> Result<(), KernelError> {
-    if !cx.is_finite() || !cy.is_finite() || !rx.is_finite() || !ry.is_finite() {
-        return Err(reject("primitive center/radii must be finite", vec![]));
+/// 图元域校验：中心同 stroke 出血域；半径 (0, 1.5]（归一化）；rot 有限。
+fn validate_primitive(cx: f64, cy: f64, rx: f64, ry: f64, rot: f64) -> Result<(), KernelError> {
+    if !cx.is_finite() || !cy.is_finite() || !rx.is_finite() || !ry.is_finite() || !rot.is_finite()
+    {
+        return Err(reject("primitive center/radii/rot must be finite", vec![]));
     }
     let lim = 1.0 + NORM_BLEED;
     if cx < -NORM_BLEED || cx > lim || cy < -NORM_BLEED || cy > lim {
@@ -883,6 +922,37 @@ pub fn execute(
                     st.detached = true;
                 }
             }
+            Op::RemoveStroke { id } => {
+                let sid = StrokeId::from(id.clone());
+                if scene.strokes.remove(&sid).is_none() {
+                    return Err(KernelError::UnknownElement(id.clone()));
+                }
+                // 清理引用该笔触的约束（同 remove_element：不静默，记入 diff.removed）。
+                let dangling: Vec<ConstraintId> = scene
+                    .constraints
+                    .iter()
+                    .filter(|(_, c)| c.subject == *id || c.object.as_deref() == Some(id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in dangling {
+                    scene.constraints.remove(&k);
+                }
+                anchors.remove(&ElementId::from(id.clone()));
+                fx.removed.push(id.clone());
+                fx.touched.insert(ElementId::from(id.clone()));
+            }
+            Op::SetZ { id, z } => {
+                let eid = ElementId::from(id.clone());
+                let sid = StrokeId::from(id.clone());
+                if let Some(el) = scene.elements.get_mut(&eid) {
+                    el.z = *z;
+                } else if let Some(st) = scene.strokes.get_mut(&sid) {
+                    st.z = *z;
+                } else {
+                    return Err(KernelError::UnknownElement(id.clone()));
+                }
+                fx.touched.insert(eid);
+            }
             Op::AddStroke {
                 stroke,
                 coordinate_space,
@@ -946,6 +1016,7 @@ pub fn execute(
                 r,
                 rx,
                 ry,
+                rot,
                 coordinate_space,
                 style,
                 z,
@@ -968,17 +1039,22 @@ pub fn execute(
                         })?;
                         (r, r)
                     }
-                    PrimitiveKind::Ellipse => {
+                    PrimitiveKind::Ellipse | PrimitiveKind::Rect => {
+                        let kind_name = if matches!(kind, PrimitiveKind::Rect) {
+                            "rect"
+                        } else {
+                            "ellipse"
+                        };
                         let rx = rx.ok_or_else(|| {
                             reject(
-                                "ellipse requires rx and ry",
-                                vec![json!({"op": "add_primitive", "kind": "ellipse", "rx": 0.2, "ry": 0.1})],
+                                format!("{kind_name} requires rx and ry"),
+                                vec![json!({"op": "add_primitive", "kind": kind_name, "rx": 0.2, "ry": 0.1})],
                             )
                         })?;
                         let ry = ry.ok_or_else(|| {
                             reject(
-                                "ellipse requires rx and ry",
-                                vec![json!({"op": "add_primitive", "kind": "ellipse", "rx": 0.2, "ry": 0.1})],
+                                format!("{kind_name} requires rx and ry"),
+                                vec![json!({"op": "add_primitive", "kind": kind_name, "rx": 0.2, "ry": 0.1})],
                             )
                         })?;
                         (rx, ry)
@@ -991,8 +1067,9 @@ pub fn execute(
                     cy: center[1] / dh,
                     rx: rw / dw,
                     ry: rh / dh,
+                    rot: rot.unwrap_or(0.0),
                 };
-                validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
+                validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry, spec.rot)?;
                 let style = style.clone().unwrap_or_default();
                 validate_style(&style)?;
                 let geometry = Geometry {
@@ -1031,6 +1108,7 @@ pub fn execute(
                 r,
                 rx,
                 ry,
+                rot,
                 coordinate_space,
                 z,
             } => {
@@ -1042,7 +1120,11 @@ pub fn execute(
                 if let Some(zv) = z {
                     st.z = *zv;
                 }
-                let has_geom = center.is_some() || r.is_some() || rx.is_some() || ry.is_some();
+                let has_geom = center.is_some()
+                    || r.is_some()
+                    || rx.is_some()
+                    || ry.is_some()
+                    || rot.is_some();
                 if has_geom {
                     let mut spec = st.primitive.ok_or_else(|| {
                         reject(
@@ -1068,7 +1150,7 @@ pub fn execute(
                                 spec.ry = *r / dh;
                             }
                         }
-                        PrimitiveKind::Ellipse => {
+                        PrimitiveKind::Ellipse | PrimitiveKind::Rect => {
                             if let Some(v) = rx {
                                 spec.rx = *v / dw;
                             }
@@ -1077,7 +1159,10 @@ pub fn execute(
                             }
                         }
                     }
-                    validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry)?;
+                    if let Some(v) = rot {
+                        spec.rot = *v;
+                    }
+                    validate_primitive(spec.cx, spec.cy, spec.rx, spec.ry, spec.rot)?;
                     st.geometry.control_points = primitive_points(&spec);
                     st.economy_cost = EconomyCost::from_geometry(&st.geometry, &scene.canvas);
                     st.primitive = Some(spec);

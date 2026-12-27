@@ -36,6 +36,9 @@ pub struct WorkState {
     pub values: BTreeMap<ElementId, Rect>,
     pub expansions: BTreeMap<ElementId, ExpansionRec>,
     pub commit_counter: u64,
+    /// redo 栈（rollback/undo_last 记录被撤销的 head；apply_ops 新提交清空）。
+    #[serde(default)]
+    pub redo_stack: Vec<CommitId>,
 }
 
 pub struct Loaded {
@@ -276,6 +279,7 @@ pub fn migrate_state_json(dir: &Path) -> Result<bool, KernelError> {
         values: p.values,
         expansions: p.expansions,
         commit_counter: p.store.counter(),
+        redo_stack: vec![],
     };
     save(dir, &work, &p.store)?;
     std::fs::rename(&sj, dir.join("state.json.migrated")).map_err(err)?;
@@ -341,6 +345,7 @@ mod tests {
             values: BTreeMap::new(),
             expansions: BTreeMap::new(),
             commit_counter: store.counter(),
+            redo_stack: vec![],
         };
         save(dir.path(), &work, &store).unwrap();
         let loaded = load(dir.path()).unwrap();

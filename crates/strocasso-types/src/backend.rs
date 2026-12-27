@@ -82,6 +82,19 @@ pub trait RenderBackend: Send + Sync {
         Err("raster_not_supported".into())
     }
 
+    /// 预览瘦身：`max_px` = 最长边像素上限（None = 原尺寸）。默认退化为 raster
+    /// （mock/第三方后端无需实现缩放）。
+    fn raster_sized(
+        &self,
+        scene: &Scene,
+        values: &BTreeMap<ElementId, Rect>,
+        mode: RenderMode,
+        max_px: Option<u32>,
+    ) -> Result<Vec<u8>, String> {
+        let _ = max_px;
+        self.raster(scene, values, mode)
+    }
+
     /// C-15：SVG 导出（消毒）。默认不支持；实装在 render。
     fn export_svg(
         &self,

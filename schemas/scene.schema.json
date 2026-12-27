@@ -107,7 +107,8 @@
           "format": "uint64",
           "minimum": 0.0
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Canvas": {
       "type": "object",
@@ -248,7 +249,8 @@
           "default": "uniform",
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Economy": {
       "type": "object",
@@ -294,7 +296,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Element": {
       "description": "可渲染元素。**无 measured 字段（C-01）。**",
@@ -427,7 +430,8 @@
         "type": {
           "$ref": "#/definitions/GeometryKind"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "GeometryKind": {
       "type": "string",
@@ -456,10 +460,21 @@
     },
     "PrimitiveKind": {
       "description": "图元类型（审稿 P2.6）：内核侧展开为闭合 bezier，agent 不再手写四段 cubic。",
-      "type": "string",
-      "enum": [
-        "circle",
-        "ellipse"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "circle",
+            "ellipse"
+          ]
+        },
+        {
+          "description": "矩形（反馈修复）：rx/ry = 半宽/半高；展开为 4 段直线 cubic（1+3k=13 控制点）。",
+          "type": "string",
+          "enum": [
+            "rect"
+          ]
+        }
       ]
     },
     "PrimitiveSpec": {
@@ -484,6 +499,11 @@
         "kind": {
           "$ref": "#/definitions/PrimitiveKind"
         },
+        "rot": {
+          "description": "旋转角（度；屏幕坐标，正 = 顺时针）。0 时省略序列化，旧 canonical 逐字节不变（C-10）。",
+          "type": "number",
+          "format": "double"
+        },
         "rx": {
           "type": "number",
           "format": "double"
@@ -492,7 +512,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "Priority": {
       "type": "string",
@@ -609,7 +630,8 @@
         "role": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "SpatialIndexMeta": {
       "type": "object",
@@ -770,7 +792,8 @@
           "type": "integer",
           "format": "int64"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "StrokeIntent": {
       "type": "object",
@@ -787,7 +810,8 @@
           "default": "low",
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "StrokeState": {
       "type": "string",
@@ -840,7 +864,8 @@
           "type": "number",
           "format": "double"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "ThemeMeta": {
       "type": "object",

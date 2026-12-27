@@ -2685,6 +2685,7 @@ name = "strocasso-kernel"
 version = "0.1.8"
 dependencies = [
  "redb",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "strocasso-evidence",
@@ -2702,6 +2703,7 @@ version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "rmcp",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "strocasso-evidence",
